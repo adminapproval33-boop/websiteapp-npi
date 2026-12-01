@@ -28,6 +28,7 @@ export const MENU_KEYS = [
   "bookingScheduleTanki",
   "inputManualPo",
   "newPoProduk",
+  "produktivitasMember",
 ] as const;
 
 export type MenuKey = (typeof MENU_KEYS)[number];
@@ -52,6 +53,7 @@ export const MENU_LABELS: Record<MenuKey, string> = {
   bookingScheduleTanki: "Booking & Schedule Tanki (Production Order)",
   inputManualPo: "+Input Manual (Production Order)",
   newPoProduk: "+New PO Produk (Production Order)",
+  produktivitasMember: "Dashboard Produktivitas Member",
 };
 
 /** Path menu (lihat layout/menu.tsx) -> MenuKey -- dipakai utk sembunyikan
@@ -74,6 +76,7 @@ export const MENU_KEY_BY_PATH: Record<string, MenuKey> = {
   "/pr/history": "purchaseRequisition",
   "/pr/monitoring": "purchaseRequisition",
   "/warehouse/kepala-warna": "kepalaWarna",
+  "/dashboard/produktivitas-member": "produktivitasMember",
 };
 
 export type MenuLevel = "VIEW" | "INPUT" | "HIDE";

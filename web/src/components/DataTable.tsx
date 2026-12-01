@@ -15,6 +15,7 @@ import {
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { CsvColumn, exportToCsv } from "../lib/csv";
+import Modal from "./Modal";
 
 export interface DataTableColumn<T> {
   key: string;
@@ -47,6 +48,14 @@ export interface DataTableColumn<T> {
    * balik ke perilaku filter biasa (match persis/substring). HANYA berguna
    * kalau `csvValue` mengembalikan number (lihat `smartColumnFilter`). */
   filterNumeric?: boolean;
+  /** Tooltip "ⓘ" di sebelah label header (2026-12-01, instruksi eksplisit
+   * user: Dashboard Produktivitas Member -- kolom KPI perlu penjelasan
+   * rumus/sumber angkanya langsung di tabel, bukan cuma di catatan kaki
+   * halaman). Native `title` attribute (hover), BUKAN komponen tooltip baru
+   * -- pola sama dgn tooltip lain yg sudah ada di app ini (mis. badge
+   * "Booking" di Tank Monitoring). Opsional, default tanpa ikon sama sekali
+   * supaya kolom tabel lain yg sudah ada TIDAK berubah tampilannya. */
+  headerTooltip?: string;
 }
 
 /** Nilai mentah 1 sel kolom, dari `csvValue` kalau ada (prioritas, SAMA pola
@@ -232,7 +241,41 @@ export default function DataTable<T>({
     () =>
       columns.map((c) => ({
         id: c.key,
-        header: c.label,
+        header: c.headerTooltip
+          ? () => (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                {c.label}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation(); // jangan ikut trigger sort kolom
+                    setOpenHeaderInfoKey(c.key);
+                  }}
+                  title="Lihat cara menghitung angka di kolom ini"
+                  aria-label={`Cara menghitung ${c.label}`}
+                  style={{
+                    width: 16,
+                    height: 16,
+                    borderRadius: 999,
+                    border: "1.5px solid var(--navy, #1e3a5f)",
+                    background: "#fff",
+                    color: "var(--navy, #1e3a5f)",
+                    fontWeight: 800,
+                    fontSize: "0.62rem",
+                    lineHeight: 1,
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    padding: 0,
+                    flex: "0 0 auto",
+                  }}
+                >
+                  !
+                </button>
+              </span>
+            )
+          : c.label,
         // Dipakai TanStack utk filter (`getFilteredRowModel`) & sort -- BUKAN
         // cuma CSV export walau namanya `csvValue`. Kalau kolom tidak
         // mendefinisikan `csvValue` (paling banyak kolom teks polos spt
@@ -263,6 +306,11 @@ export default function DataTable<T>({
   const [showFilters, setShowFilters] = useState(false);
   const [showColumnPanel, setShowColumnPanel] = useState(false);
   const [draggedCol, setDraggedCol] = useState<string | null>(null);
+  /** Kolom yg popup "!" penjelasannya lagi terbuka (2026-12-01, instruksi
+   * eksplisit user: popup muncul saat ikon "!" DIKLIK, bukan hover -- SAMA
+   * PERSIS pola RftInfoButton di ProduktivitasDashboardPage.tsx, bukan
+   * native `title` tooltip). `null` = tidak ada yg terbuka. */
+  const [openHeaderInfoKey, setOpenHeaderInfoKey] = useState<string | null>(null);
 
   useEffect(() => {
     localStorage.setItem(
@@ -665,6 +713,16 @@ export default function DataTable<T>({
           )}
         </table>
       </div>
+      {openHeaderInfoKey &&
+        (() => {
+          const col = columns.find((c) => c.key === openHeaderInfoKey);
+          if (!col?.headerTooltip) return null;
+          return (
+            <Modal title={`Cara menghitung: ${col.label}`} onClose={() => setOpenHeaderInfoKey(null)} width={560}>
+              <p style={{ margin: 0, fontSize: "0.88rem", lineHeight: 1.6, whiteSpace: "pre-line" }}>{col.headerTooltip}</p>
+            </Modal>
+          );
+        })()}
     </div>
   );
 }

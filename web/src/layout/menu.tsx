@@ -19,6 +19,7 @@ import ColourMatchingDashboardPage from "../pages/ColourMatchingDashboard/Colour
 import ProductionOrderDashboardPage from "../pages/ProductionOrderDashboard/ProductionOrderDashboardPage";
 import TankDashboardPage from "../pages/TankDashboard/TankDashboardPage";
 import ProduktivitasDashboardPage from "../pages/ProduktivitasDashboard/ProduktivitasDashboardPage";
+import ProduktivitasMemberDashboardPage from "../pages/ProduktivitasMemberDashboard/ProduktivitasMemberDashboardPage";
 import MesinDashboardPage from "../pages/MesinDashboard/MesinDashboardPage";
 import QualityCheckReviewPage from "../pages/QualityCheckReview/QualityCheckReviewPage";
 import ProductionLabelEntryPage from "../pages/ProductionLabel/ProductionLabelEntryPage";
@@ -60,6 +61,7 @@ const OUT_OF_SCOPE =
 export const menuTree: MenuNode[] = [
   group("Dashboard", [
     leaf("Dashboard Produktivitas", "/dashboard/produktivitas", <ProduktivitasDashboardPage />),
+    leaf("Dashboard Produktivitas Member", "/dashboard/produktivitas-member", <ProduktivitasMemberDashboardPage />),
     leaf("Production Order Monitoring", "/dashboard/production-order", <ProductionOrderDashboardPage />),
     leaf("Dashboard Colour Matching", "/dashboard/colour-matching", <ColourMatchingDashboardPage />),
     leaf("Dashboard Quality", "/dashboard/quality-check-review", <QualityCheckReviewPage />),

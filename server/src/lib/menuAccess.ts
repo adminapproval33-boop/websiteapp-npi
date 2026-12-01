@@ -43,6 +43,10 @@ export const MENU_KEYS = [
   "bookingScheduleTanki",
   "inputManualPo",
   "newPoProduk",
+  /// Dashboard Produktivitas Member (2026-12-01, instruksi eksplisit user) --
+  /// cuma dipakai requireMenuView (halaman ini murni laporan, tidak ada
+  /// Save), jadi level View/Input tidak dibedakan, cuma Hide yg berarti.
+  "produktivitasMember",
 ] as const;
 
 export type MenuKey = (typeof MENU_KEYS)[number];
@@ -67,6 +71,7 @@ export const MENU_LABELS: Record<MenuKey, string> = {
   bookingScheduleTanki: "Booking & Schedule Tanki (Production Order)",
   inputManualPo: "+Input Manual (Production Order)",
   newPoProduk: "+New PO Produk (Production Order)",
+  produktivitasMember: "Dashboard Produktivitas Member",
 };
 
 export function isMenuKey(v: unknown): v is MenuKey {

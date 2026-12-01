@@ -18,6 +18,7 @@ import { checkResultsRouter } from "./modules/checkResults/checkResults.routes";
 import { approvalRouter } from "./modules/approval/approval.routes";
 import { adminQcRouter } from "./modules/adminQc/adminQc.routes";
 import { dashboardRouter } from "./modules/dashboard/dashboard.routes";
+import { produktivitasMemberRouter } from "./modules/dashboard/produktivitasMember.routes";
 import { tankManualInputRouter } from "./modules/tankManualInput/tankManualInput.routes";
 import { productionOrderManualInputRouter } from "./modules/productionOrderManualInput/productionOrderManualInput.routes";
 import { productionLabelRouter } from "./modules/productionLabel/productionLabel.routes";
@@ -61,6 +62,7 @@ export function createApp() {
   app.use("/api/approvals", approvalRouter);
   app.use("/api/admin-qc", adminQcRouter);
   app.use("/api/dashboard", dashboardRouter);
+  app.use("/api/dashboard", produktivitasMemberRouter);
   app.use("/api/tank-manual-input", tankManualInputRouter);
   app.use("/api/production-order-manual-input", productionOrderManualInputRouter);
   app.use("/api/production-label", productionLabelRouter);

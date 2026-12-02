@@ -130,16 +130,50 @@ const STAGE_LABELS: Record<StageKey, string> = {
   PACKING: "Packing",
 };
 
-/** Tahap yg PUNYA angka qty aktual TERPISAH dari qty rencana (lihat
- * ringkasan temuan yg sudah disampaikan ke user) -- HANYA Milling (qtyAct)
- * & Packing (qtyPcs per member, dibanding MasterOrder.orderQtyPcs). Tahap
- * lain (Premix/Aftermix/Colour Matching/Bongkaran) TIDAK py field qty aktual
- * sendiri -- "selesai" di tahap itu ya cuma berarti Finish terisi, BUKAN
- * brarti qty tertentu tercapai, jadi SENGAJA tidak diikutkan ke KPI "Output
- * Aktual vs Target" (supaya tidak menyesatkan seolah2 selalu 100%). Tahap
- * ini TETAP diikutkan ke KPI "Jumlah WO Selesai", "Cycle Time", & "On-Time",
- * krn start/finish-nya memang nyata ada datanya. */
-const STAGES_WITH_OUTPUT_QTY: ReadonlySet<StageKey> = new Set(["MILLING", "PACKING"]);
+/** Tahap yg diikutkan ke KPI "Output Aktual vs Target" -- Milling (qtyAct)
+ * & Packing (qtyPcs per member, dibanding MasterOrder.orderQtyPcs) PUNYA
+ * angka qty aktual yg BENAR-BENAR terpisah dari qty rencana. Colour Matching,
+ * Aftermix, & Premix TIDAK (cuma py `orderQty`/`qtyPerMan`, keduanya angka
+ * RENCANA, tidak py qty aktual sendiri) -- TAPI diikutkan di sini juga atas
+ * INSTRUKSI EKSPLISIT user (2026-12-02): "khusus proses Colour Matching,
+ * Output Actual ambil dari kolom Order Qty saja", "untuk Aftermix pakai
+ * kolom Qty/Man (Liter) saja" (contoh nyata: Order 1010163156, 3 orang,
+ * masing2 66,67 kg), & "untuk Premix samakan saja dengan Aftermix, dari
+ * kolom Qty/Man (Liter)". Konsekuensi yg sudah disampaikan & disetujui
+ * user: krn Target & Aktual-nya sama2 dari angka rencana yg sama, %
+ * Pencapaian Colour Matching/Aftermix/Premix akan SELALU 100% begitu
+ * Finish terisi (tidak pernah mendeteksi kekurangan qty) -- beda sifatnya
+ * dari Milling/Packing yg aktualnya independen dari rencana. Bongkaran
+ * TETAP TIDAK diikutkan (user tidak minta; "selesai" di situ cuma berarti
+ * Finish terisi). Tahap yg tidak di sini TETAP diikutkan ke KPI "Jumlah WO
+ * Selesai", "Cycle Time", & "On-Time", krn start/finish-nya memang nyata
+ * ada datanya. */
+const STAGES_WITH_OUTPUT_QTY: ReadonlySet<StageKey> = new Set(["PREMIX", "MILLING", "AFTERMIX", "COLOUR_MATCHING", "PACKING"]);
+
+/** Tahap yg `actualQtyTotal`/`targetQty`-nya SUDAH angka per-orang (bukan 1
+ * baris utuh yg masih perlu dibagi headcount) -- Premix & Aftermix pakai
+ * `qtyPerMan` (1 tabel yg sama, PremixAftermixLog), lihat touch builder
+ * masing2 di atas. */
+const STAGES_WITH_PER_PERSON_QTY: ReadonlySet<StageKey> = new Set(["PREMIX", "AFTERMIX"]);
+
+/** Qty aktual atribusi ke 1 member (sebelum dijumlah ke akumulator) --
+ * Packing (qtyPcs individual) & Premix/Aftermix (`qtyPerMan`) nyimpen angka
+ * yg SUDAH per-orang, jadi TIDAK dibagi headcount lagi disini (beda dari
+ * Milling/Colour Matching yg actualQtyTotal MASIH angka 1 baris utuh, baru
+ * dibagi rata di sini). */
+function memberOutputQty(t: StageTouch, m: ParsedMember, headcount: number): number {
+  if (t.actualQtyTotal === null) return 0;
+  if (t.stage === "PACKING" && m.qtyPcs !== null) return m.qtyPcs;
+  if (STAGES_WITH_PER_PERSON_QTY.has(t.stage)) return t.actualQtyTotal;
+  return t.actualQtyTotal / headcount;
+}
+
+/** Target per member -- SAMA aturannya dgn memberOutputQty. */
+function memberTargetQty(t: StageTouch, headcount: number): number {
+  if (t.targetQty === null) return 0;
+  if (STAGES_WITH_PER_PERSON_QTY.has(t.stage)) return t.targetQty;
+  return t.targetQty / headcount;
+}
 
 interface StageTouch {
   stage: StageKey;
@@ -178,13 +212,13 @@ async function fetchStageTouches(f: Filters): Promise<StageTouch[]> {
     wantStage("PREMIX")
       ? prisma.premixAftermixLog.findMany({
           where: { section: "PREMIX", ...finishWhere, ...plantFilter },
-          select: { order: true, batch: true, plant: true, iuPlant: true, start: true, finish: true, orderQty: true, members: true },
+          select: { order: true, batch: true, plant: true, iuPlant: true, start: true, finish: true, orderQty: true, qtyPerMan: true, members: true },
         })
       : Promise.resolve([]),
     wantStage("AFTERMIX")
       ? prisma.premixAftermixLog.findMany({
           where: { section: "AFTERMIX", ...finishWhere, ...plantFilter },
-          select: { order: true, batch: true, plant: true, iuPlant: true, start: true, finish: true, orderQty: true, members: true },
+          select: { order: true, batch: true, plant: true, iuPlant: true, start: true, finish: true, orderQty: true, qtyPerMan: true, members: true },
         })
       : Promise.resolve([]),
     wantStage("MILLING")
@@ -244,8 +278,12 @@ async function fetchStageTouches(f: Filters): Promise<StageTouch[]> {
       plant: r.iuPlant ?? r.plant,
       start: r.start,
       finish: r.finish,
-      targetQty: null,
-      actualQtyTotal: null,
+      // Instruksi eksplisit user (2026-12-02): "untuk Premix samakan saja
+      // dengan Aftermix, dari kolom Qty/Man (Liter)" -- field & semantiknya
+      // SAMA PERSIS dgn Aftermix (1 tabel yg sama, cuma beda `section`),
+      // lihat komentar lengkap di STAGES_WITH_OUTPUT_QTY/memberOutputQty.
+      targetQty: parseQtyNumber(r.qtyPerMan),
+      actualQtyTotal: parseQtyNumber(r.qtyPerMan),
       members: parseMembers(r.members),
       scheduledDate: pwoByOrderSection.get(`${r.order}|PREMIX`) ?? null,
       masterBasicFinish: parseSapDate(masterByOrder.get(r.order)?.basicFinishDate),
@@ -259,8 +297,15 @@ async function fetchStageTouches(f: Filters): Promise<StageTouch[]> {
       plant: r.iuPlant ?? r.plant,
       start: r.start,
       finish: r.finish,
-      targetQty: null,
-      actualQtyTotal: null,
+      // Instruksi eksplisit user (2026-12-02, contoh nyata Order 1010163156
+      // -- dikerjakan 3 orang, masing2 66,67 kg): "Aftermix pakai kolom
+      // Qty/Man (Liter) saja". `qtyPerMan` di PremixAftermixLog SUDAH
+      // berarti qty PER ORANG (bukan total baris) -- beda dari tahap lain
+      // yg targetQty/actualQtyTotal-nya masih perlu dibagi headcount lagi,
+      // lihat cabang `stage === "AFTERMIX"` di memberOutputQty/memberTargetQty
+      // di bawah yg SENGAJA tidak membagi ulang.
+      targetQty: parseQtyNumber(r.qtyPerMan),
+      actualQtyTotal: parseQtyNumber(r.qtyPerMan),
       members: parseMembers(r.members),
       scheduledDate: pwoByOrderSection.get(`${r.order}|AFTERMIX`) ?? null,
       masterBasicFinish: parseSapDate(masterByOrder.get(r.order)?.basicFinishDate),
@@ -289,8 +334,12 @@ async function fetchStageTouches(f: Filters): Promise<StageTouch[]> {
       plant: r.iuPlant ?? r.plant,
       start: r.start,
       finish: r.finish,
-      targetQty: null,
-      actualQtyTotal: null,
+      // Instruksi eksplisit user (2026-12-02): "khusus proses Colour
+      // Matching, Output Actual ambil dari kolom Order Qty saja" -- target
+      // DAN aktual sama2 dari `orderQty` krn tidak ada field qty aktual
+      // terpisah di tahap ini (lihat komentar STAGES_WITH_OUTPUT_QTY).
+      targetQty: parseQtyNumber(r.orderQty),
+      actualQtyTotal: parseQtyNumber(r.orderQty),
       members: parseMembers(r.members),
       scheduledDate: null,
       masterBasicFinish: parseSapDate(masterByOrder.get(r.order)?.basicFinishDate),
@@ -425,9 +474,8 @@ async function buildMemberKpiRows(f: Filters): Promise<{ rows: MemberKpiRow[]; u
       a.stagesTouched.add(t.stage);
       a.woCompletedCount += 1;
       if (STAGES_WITH_OUTPUT_QTY.has(t.stage) && t.actualQtyTotal !== null) {
-        const memberActual = t.stage === "PACKING" && m.qtyPcs !== null ? m.qtyPcs : t.actualQtyTotal / headcount;
-        a.outputActual += memberActual;
-        if (t.targetQty !== null) a.outputTarget += t.targetQty / headcount;
+        a.outputActual += memberOutputQty(t, m, headcount);
+        if (t.targetQty !== null) a.outputTarget += memberTargetQty(t, headcount);
       }
       if (onTime !== null) {
         a.onTimeEligibleCount += 1;
@@ -609,8 +657,7 @@ produktivitasMemberRouter.get(
       const key = trendBucketKey(t.finish, granularity);
       const bucket = buckets.get(key) ?? new Map<string, number>();
       for (const m of identified) {
-        const val = t.stage === "PACKING" && m.qtyPcs !== null ? m.qtyPcs : t.actualQtyTotal / headcount;
-        bucket.set(m.nik!, (bucket.get(m.nik!) ?? 0) + val);
+        bucket.set(m.nik!, (bucket.get(m.nik!) ?? 0) + memberOutputQty(t, m, headcount));
       }
       buckets.set(key, bucket);
     }

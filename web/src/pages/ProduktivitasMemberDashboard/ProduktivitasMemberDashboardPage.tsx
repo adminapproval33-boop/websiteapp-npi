@@ -233,20 +233,38 @@ export default function ProduktivitasMemberDashboardPage() {
   });
 
   const columns: DataTableColumn<MemberKpiRow>[] = [
-    { key: "fullName", label: "Member", render: (r) => (
-      <button type="button" className="btn-link" style={{ padding: 0 }} onClick={() => setDrillDownNik(r.nik)}>
-        {r.fullName}
-      </button>
-    ), csvValue: (r) => r.fullName },
+    {
+      key: "fullName",
+      label: "Member",
+      render: (r) => (
+        // "className=btn-link" SEBELUMNYA dipakai tapi class itu TIDAK PERNAH
+        // ada di CSS app ini (2026-12-02, bugfix laporan nyata user: kolom
+        // Member kelihatan spt teks polos, tidak kelihatan bisa diklik) --
+        // diganti ke pola <span> cursor:pointer+underline yg SAMA PERSIS
+        // dipakai kolom Start/Finish/Remark klikable di
+        // ProductionOrderDashboardPage.tsx, supaya konsisten se-app.
+        <span
+          onClick={() => setDrillDownNik(r.nik)}
+          title="Klik utk lihat riwayat produktivitas member ini"
+          style={{ cursor: "pointer", textDecoration: "underline" }}
+        >
+          {r.fullName}
+        </span>
+      ),
+      csvValue: (r) => r.fullName,
+    },
     { key: "nik", label: "NIK", render: (r) => r.nik, csvValue: (r) => r.nik },
     { key: "departemen", label: "Departemen", render: (r) => r.departemen ?? "-", csvValue: (r) => r.departemen ?? "" },
     {
       key: "outputActual",
       label: "Output Aktual",
       headerTooltip:
-        "Qty aktual yang tercatat di tahap Milling (qtyAct) dan Packing (qty/pcs per member). Tahap lain (Premix, Aftermix, " +
-        "Colour Matching, Bongkaran) tidak punya qty aktual yang terpisah dari rencana -- \"Finish\" di tahap itu cuma berarti " +
-        "prosesnya selesai, bukan berarti qty tertentu tercapai -- jadi sengaja tidak ikut dijumlah di sini.",
+        "Qty aktual yang tercatat di tahap Milling (qtyAct) dan Packing (qty/pcs per member). Khusus Colour Matching, " +
+        "diambil dari kolom Order Qty (tahap ini tidak punya kolom qty aktual sendiri, jadi Order Qty dipakai apa adanya, " +
+        "dibagi rata sejumlah member). Khusus Premix & Aftermix, diambil dari kolom Qty/Man (Liter) -- kolom ini SUDAH " +
+        "berarti qty per orang (mis. Order dikerjakan 3 orang, Qty/Man 66,67 kg = masing-masing dapat 66,67 kg, tidak " +
+        "dibagi lagi). Bongkaran tidak punya qty aktual yang terpisah dari rencana sama sekali -- \"Finish\" di tahap itu " +
+        "cuma berarti prosesnya selesai, bukan berarti qty tertentu tercapai -- jadi tidak ikut dijumlah di sini.",
       render: (r) => r.outputActual.toLocaleString("id-ID"),
       csvValue: (r) => r.outputActual,
     },
@@ -254,9 +272,12 @@ export default function ProduktivitasMemberDashboardPage() {
       key: "pctAchievement",
       label: "% Pencapaian",
       headerTooltip:
-        "Output Aktual ÷ Target × 100. Target = qty rencana di Master Order (SAP), dibagi rata sejumlah member yang " +
-        "tercatat di baris Milling/Packing itu. Tanda \"–\" artinya member ini tidak tersentuh tahap Milling/Packing sama " +
-        "sekali pada rentang tanggal ini (bukan 0%).",
+        "Output Aktual ÷ Target × 100. Target = qty rencana di Master Order (SAP) utk Milling/Packing. KHUSUS Colour " +
+        "Matching, Premix, & Aftermix, Target & Aktual sama-sama dari angka rencana yang sama (Order Qty utk Colour " +
+        "Matching, Qty/Man utk Premix/Aftermix) -- tidak ada qty aktual terpisah di ketiga tahap ini, konsekuensinya % " +
+        "Pencapaian-nya akan SELALU 100% begitu Finish terisi, tidak pernah mendeteksi kekurangan qty. Tanda \"–\" " +
+        "artinya member ini tidak tersentuh tahap Premix/Milling/Aftermix/Colour Matching/Packing sama sekali pada " +
+        "rentang ini (bukan 0%).",
       render: (r) => <StatusBadge value={r.pctAchievement} />,
       csvValue: (r) => r.pctAchievement ?? "",
     },
@@ -512,8 +533,11 @@ export default function ProduktivitasMemberDashboardPage() {
         <div className="panel-body">
           <p style={{ fontSize: "0.75rem", color: "var(--text-muted)", margin: 0 }}>
             <strong>Rumus KPI:</strong> Output Aktual = qty aktual tercatat di tahap Milling (qtyAct) & Packing (qty/pcs per
-            member) -- tahap lain tidak punya qty aktual terpisah dari rencana, jadi tidak ikut dihitung. % Pencapaian = Output
-            Aktual ÷ Target (Master Order) × 100. WO/Batch Selesai = jumlah baris proses dengan Finish terisi, lintas semua
+            member); khusus Colour Matching diambil dari Order Qty, khusus Premix & Aftermix diambil dari Qty/Man (Liter) --
+            kolom-kolom ini tidak punya qty aktual sendiri (sehingga % Pencapaian-nya akan selalu 100%) -- Bongkaran tidak
+            punya qty aktual terpisah dari rencana sama sekali, jadi tidak ikut dihitung. %
+            Pencapaian = Output Aktual ÷ Target (Master Order) ×
+            100. WO/Batch Selesai = jumlah baris proses dengan Finish terisi, lintas semua
             tahap. On-Time Rate = jumlah Finish ≤ tanggal rencana (PwoSchedule untuk Premix/Aftermix, atau Basic Finish Date
             Master Order untuk tahap lain) ÷ jumlah yang punya pembanding tanggal. Cycle Time = rata-rata (Finish − Start) per
             baris proses, dalam jam. <strong>Reject/Rework Rate, Utilisasi Jam Kerja, dan Downtime per member belum bisa

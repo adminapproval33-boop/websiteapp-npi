@@ -91,23 +91,6 @@ function defaultFromStr(): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Badge warna status -- ambang SAMA PERSIS yg diminta user: hijau >=100%,
- * kuning 85-99%, merah <85%. `null` (data tidak bisa dibandingkan, lihat
- * komentar `isOnTime`/pctAchievement di server) dirender abu-abu netral,
- * BUKAN merah -- supaya tidak terbaca seolah2 "gagal" padahal cuma "tidak
- * ada pembandingnya". */
-function StatusBadge({ value, suffix = "%" }: { value: number | null; suffix?: string }) {
-  if (value === null) return <span style={{ color: "var(--text-muted)" }}>–</span>;
-  const color = value >= 100 ? "#16a34a" : value >= 85 ? "#d97706" : "#dc2626";
-  const bg = value >= 100 ? "#dcfce7" : value >= 85 ? "#fef3c7" : "#fee2e2";
-  return (
-    <span style={{ background: bg, color, padding: "2px 8px", borderRadius: 999, fontWeight: 600, fontSize: "0.82rem" }}>
-      {value.toLocaleString("id-ID", { maximumFractionDigits: 1 })}
-      {suffix}
-    </span>
-  );
-}
-
 function NotAvailable({ label }: { label: string }) {
   return (
     <span title={`${label}: data belum tersedia di sistem (lihat catatan di bawah halaman).`} style={{ color: "var(--text-muted)", fontStyle: "italic" }}>
@@ -163,16 +146,9 @@ export default function ProduktivitasMemberDashboardPage() {
   const summary = useMemo(() => {
     if (rows.length === 0) return null;
     const sum = (f: (r: MemberKpiRow) => number) => rows.reduce((acc, r) => acc + f(r), 0);
-    const avg = (f: (r: MemberKpiRow) => number | null) => {
-      const vals = rows.map(f).filter((v): v is number => v !== null);
-      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-    };
     return {
       totalOutputActual: sum((r) => r.outputActual),
       totalWoCompleted: sum((r) => r.woCompletedCount),
-      avgPctAchievement: avg((r) => r.pctAchievement),
-      avgOnTimeRate: avg((r) => r.onTimeRate),
-      avgCycleTimeHours: avg((r) => r.avgCycleTimeHours),
       memberCount: rows.length,
     };
   }, [rows]);
@@ -257,7 +233,7 @@ export default function ProduktivitasMemberDashboardPage() {
     { key: "departemen", label: "Departemen", render: (r) => r.departemen ?? "-", csvValue: (r) => r.departemen ?? "" },
     {
       key: "outputActual",
-      label: "Output Aktual",
+      label: "Output KG/Ltr",
       headerTooltip:
         "Qty aktual yang tercatat di tahap Milling (qtyAct) dan Packing (qty/pcs per member). Khusus Colour Matching, " +
         "diambil dari kolom Order Qty (tahap ini tidak punya kolom qty aktual sendiri, jadi Order Qty dipakai apa adanya, " +
@@ -269,19 +245,6 @@ export default function ProduktivitasMemberDashboardPage() {
       csvValue: (r) => r.outputActual,
     },
     {
-      key: "pctAchievement",
-      label: "% Pencapaian",
-      headerTooltip:
-        "Output Aktual ÷ Target × 100. Target = qty rencana di Master Order (SAP) utk Milling/Packing. KHUSUS Colour " +
-        "Matching, Premix, & Aftermix, Target & Aktual sama-sama dari angka rencana yang sama (Order Qty utk Colour " +
-        "Matching, Qty/Man utk Premix/Aftermix) -- tidak ada qty aktual terpisah di ketiga tahap ini, konsekuensinya % " +
-        "Pencapaian-nya akan SELALU 100% begitu Finish terisi, tidak pernah mendeteksi kekurangan qty. Tanda \"–\" " +
-        "artinya member ini tidak tersentuh tahap Premix/Milling/Aftermix/Colour Matching/Packing sama sekali pada " +
-        "rentang ini (bukan 0%).",
-      render: (r) => <StatusBadge value={r.pctAchievement} />,
-      csvValue: (r) => r.pctAchievement ?? "",
-    },
-    {
       key: "woCompletedCount",
       label: "WO/Batch Selesai",
       headerTooltip:
@@ -289,53 +252,6 @@ export default function ProduktivitasMemberDashboardPage() {
         "Matching, Bongkaran, Packing) di mana nama member ini tercatat, dalam rentang tanggal yang dipilih.",
       render: (r) => r.woCompletedCount,
       csvValue: (r) => r.woCompletedCount,
-    },
-    {
-      key: "onTimeRate",
-      label: "On-Time Rate",
-      headerTooltip:
-        "Jumlah Finish ≤ tanggal rencana, dibagi jumlah baris yang punya tanggal rencana untuk dibandingkan. Tanggal rencana " +
-        "diambil dari jadwal PWO Schedule (khusus tahap Premix/Aftermix) atau Basic Finish Date di Master Order (tahap lain -- " +
-        "ini perkiraan di level Order/SAP, bukan jadwal resmi per-tahap). Baris yang tidak punya pembanding sama sekali " +
-        "dikeluarkan dari hitungan, bukan dianggap terlambat.",
-      render: (r) => <StatusBadge value={r.onTimeRate} />,
-      csvValue: (r) => r.onTimeRate ?? "",
-    },
-    {
-      key: "avgCycleTimeHours",
-      label: "Avg Cycle Time (jam)",
-      headerTooltip:
-        "Rata-rata (waktu Finish − waktu Start) dalam jam, dari semua baris proses member ini yang Start & Finish-nya sama-sama " +
-        "terisi, dihitung lintas semua tahap (bukan per-tahap terpisah).",
-      render: (r) => (r.avgCycleTimeHours !== null ? r.avgCycleTimeHours.toLocaleString("id-ID") : "-"),
-      csvValue: (r) => r.avgCycleTimeHours ?? "",
-    },
-    {
-      key: "rejectRate",
-      label: "Reject/Rework Rate",
-      headerTooltip:
-        "Belum bisa dihitung. Tidak ada tabel/kolom apa pun di sistem ini yang mencatat qty reject/rework, apalagi yang " +
-        "terhubung ke member/operator tertentu -- bukan 0%, memang belum ada datanya sama sekali.",
-      render: () => <NotAvailable label="Reject/Rework Rate" />,
-      csvValue: () => "Belum tersedia",
-    },
-    {
-      key: "utilizationRate",
-      label: "Utilisasi Jam Kerja",
-      headerTooltip:
-        "Belum bisa dihitung. Tidak ada data absensi/jam kerja (jam clock-in, clock-out, atau jam tersedia per member) di " +
-        "sistem ini sama sekali -- perlu pencatatan baru dulu sebelum KPI ini bisa diisi.",
-      render: () => <NotAvailable label="Utilisasi Jam Kerja" />,
-      csvValue: () => "Belum tersedia",
-    },
-    {
-      key: "downtimeHours",
-      label: "Downtime",
-      headerTooltip:
-        "Belum bisa dihitung per member. Maintenance Log yang ada di sistem ini mencatat downtime TANKI/MESIN (perbaikan " +
-        "alat), bukan downtime yang dialami/disebabkan oleh seorang operator tertentu.",
-      render: () => <NotAvailable label="Downtime" />,
-      csvValue: () => "Belum tersedia",
     },
     {
       key: "stagesTouched",
@@ -404,11 +320,8 @@ export default function ProduktivitasMemberDashboardPage() {
 
       {summary && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12 }}>
-          <KpiCard label={`Total Output Aktual${isSelfOnly ? "" : ` (${summary.memberCount} member)`}`} value={summary.totalOutputActual.toLocaleString("id-ID")} />
-          <KpiCard label="Rata-rata % Pencapaian" value={summary.avgPctAchievement !== null ? `${summary.avgPctAchievement.toFixed(1)}%` : "-"} />
+          <KpiCard label={`Total Output KG/Ltr${isSelfOnly ? "" : ` (${summary.memberCount} member)`}`} value={summary.totalOutputActual.toLocaleString("id-ID")} />
           <KpiCard label="Total WO/Batch Selesai" value={String(summary.totalWoCompleted)} />
-          <KpiCard label="Rata-rata On-Time Rate" value={summary.avgOnTimeRate !== null ? `${summary.avgOnTimeRate.toFixed(1)}%` : "-"} />
-          <KpiCard label="Rata-rata Cycle Time" value={summary.avgCycleTimeHours !== null ? `${summary.avgCycleTimeHours.toFixed(1)} jam` : "-"} />
         </div>
       )}
 
@@ -418,11 +331,8 @@ export default function ProduktivitasMemberDashboardPage() {
           <div style={{ display: "flex", gap: 10, marginBottom: 10, alignItems: "center" }}>
             <label style={{ fontSize: "0.82rem" }}>Urutkan berdasarkan:</label>
             <select value={sortKey} onChange={(e) => setSortKey(e.target.value as keyof MemberKpiRow)}>
-              <option value="outputActual">Output Aktual</option>
-              <option value="pctAchievement">% Pencapaian</option>
+              <option value="outputActual">Output KG/Ltr</option>
               <option value="woCompletedCount">WO/Batch Selesai</option>
-              <option value="onTimeRate">On-Time Rate</option>
-              <option value="avgCycleTimeHours">Cycle Time</option>
             </select>
             <button className="btn btn-outline" type="button" onClick={() => setSortDir((d) => (d === "desc" ? "asc" : "desc"))}>
               {sortDir === "desc" ? "↓ Tertinggi dulu" : "↑ Terendah dulu"}
@@ -532,17 +442,11 @@ export default function ProduktivitasMemberDashboardPage() {
       <div className="panel">
         <div className="panel-body">
           <p style={{ fontSize: "0.75rem", color: "var(--text-muted)", margin: 0 }}>
-            <strong>Rumus KPI:</strong> Output Aktual = qty aktual tercatat di tahap Milling (qtyAct) & Packing (qty/pcs per
+            <strong>Rumus KPI:</strong> Output KG/Ltr = qty aktual tercatat di tahap Milling (qtyAct) & Packing (qty/pcs per
             member); khusus Colour Matching diambil dari Order Qty, khusus Premix & Aftermix diambil dari Qty/Man (Liter) --
-            kolom-kolom ini tidak punya qty aktual sendiri (sehingga % Pencapaian-nya akan selalu 100%) -- Bongkaran tidak
-            punya qty aktual terpisah dari rencana sama sekali, jadi tidak ikut dihitung. %
-            Pencapaian = Output Aktual ÷ Target (Master Order) ×
-            100. WO/Batch Selesai = jumlah baris proses dengan Finish terisi, lintas semua
-            tahap. On-Time Rate = jumlah Finish ≤ tanggal rencana (PwoSchedule untuk Premix/Aftermix, atau Basic Finish Date
-            Master Order untuk tahap lain) ÷ jumlah yang punya pembanding tanggal. Cycle Time = rata-rata (Finish − Start) per
-            baris proses, dalam jam. <strong>Reject/Rework Rate, Utilisasi Jam Kerja, dan Downtime per member belum bisa
-            dihitung</strong> karena sistem belum mencatat data tersebut sama sekali (lihat catatan tim untuk rencana
-            penambahan pencatatan ini ke depannya).
+            kolom-kolom ini tidak punya qty aktual sendiri (dibagi rata sejumlah member) -- Bongkaran tidak punya qty aktual
+            terpisah dari rencana sama sekali, jadi tidak ikut dihitung. WO/Batch Selesai = jumlah baris proses dengan Finish
+            terisi, lintas semua tahap.
           </p>
         </div>
       </div>

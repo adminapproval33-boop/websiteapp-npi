@@ -6,6 +6,7 @@ import { requireAuth, requireWrite, requireMenuView, requireMenuInput, AuthedReq
 import { evaluateSpec } from "../../lib/specEval";
 import { parseQtyNumber } from "../../lib/qty";
 import { parseBookingSection } from "../../lib/tankBooking";
+import { parsePctGR } from "../../lib/pctGr";
 import { isValidTankCode } from "../../lib/tankCode";
 
 export const dashboardRouter = Router();
@@ -1561,11 +1562,7 @@ export interface TankStatusInfo {
  * walau Order-nya sendiri belum py entri Packing -- krn %GR tinggi berarti
  * isi tanki itu sendiri sudah nyaris habis diambil/di-deliver.
  */
-export function parsePctGR(raw: string | null | undefined): number | null {
-  if (!raw) return null;
-  const n = Number(raw.replace(/[^0-9.-]/g, ""));
-  return Number.isFinite(n) ? n : null;
-}
+export { parsePctGR };
 
 const SAP_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 

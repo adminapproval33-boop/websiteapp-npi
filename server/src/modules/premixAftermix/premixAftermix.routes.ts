@@ -11,6 +11,7 @@ import { sanitizeNik, sanitizeMembers } from "../../lib/employeeNik";
 import { isValidTankCode } from "../../lib/tankCode";
 import { notFutureDate } from "../../lib/dateValidation";
 import { parseQtyNumber } from "../../lib/qty";
+import { parsePctGR } from "../../lib/pctGr";
 
 export const premixAftermixRouter = Router();
 premixAftermixRouter.use(requireAuth);
@@ -687,30 +688,47 @@ const scheduleSchema = z.object({
   scheduledDate: z.coerce.date(),
 });
 
-/** Order yg SUDAH py input proses ASLI (bukan cuma Booking/jadwal) di
- * `section` ybs -- dedupe ke baris PALING BARU per Order lalu cek Start-nya
- * (SAMA PERSIS definisi `startedAftermixOrderSet` di /aftermix-pwo-queue &
- * syarat #3 /premix-pwo-queue di atas, JANGAN diubah salah satu tanpa yg
- * lain), dicek TANPA peduli Code Tanki-nya sama atau beda dgn yg
- * direncanakan di Booking (2026-11-10, instruksi eksplisit user -- laporan
- * nyata: Order direncanakan di Tanki 01, ternyata running di Tanki 02,
- * kartu Kalender-nya tetap "nyangkut" selamanya krn sebelumnya tidak ada
- * yg mengecek status proses asli Order-nya sama sekali, cuma soal sudah
- * dibooking/dijadwalkan atau belum). Dipakai `GET /pwo-schedule` (sembunyikan
- * kartu yg Order-nya sudah diproses) & `cleanupCompletedSchedules` (hapus
- * permanen baris PwoSchedule yg sudah tidak relevan lagi). */
+/** Order yg SUDAH dianggap "selesai" di `section` ybs, lewat salah satu dari
+ * 2 syarat independen -- dicek TANPA peduli Code Tanki-nya sama atau beda dgn
+ * yg direncanakan di Booking (2026-11-10, instruksi eksplisit user -- laporan
+ * nyata: Order direncanakan di Tanki 01, ternyata running di Tanki 02, kartu
+ * Kalender-nya tetap "nyangkut" selamanya krn sebelumnya tidak ada yg
+ * mengecek status proses asli Order-nya sama sekali, cuma soal sudah
+ * dibooking/dijadwalkan atau belum):
+ * 1) Input proses ASLI (bukan cuma Booking/jadwal) -- dedupe ke baris PALING
+ *    BARU per Order lalu cek Start-nya (SAMA PERSIS definisi
+ *    `startedAftermixOrderSet` di /aftermix-pwo-queue & syarat #3
+ *    /premix-pwo-queue di atas, JANGAN diubah salah satu tanpa yg lain).
+ * 2) %GR Order ini (Master Data Referensi Order/PO, upload Cooispi) SUDAH
+ *    >95% -- SAP sudah anggap Order ini nyaris tuntas (SAMA ambang "Done" yg
+ *    dipakai dashboard.routes.ts), WALAU tidak pernah ada input MES sama
+ *    sekali utk Order ini (2026-12-03, instruksi eksplisit user -- laporan
+ *    nyata Order 1020054281: tidak py input MES sama sekali, booking tanki-
+ *    nya nyangkut selamanya walau Cooispi diupload ulang & GR-nya sudah
+ *    tuntas di SAP, krn syarat #1 di atas saja tidak pernah terpenuhi).
+ * Dipakai `GET /pwo-schedule` (sembunyikan kartu yg Order-nya sudah selesai)
+ * & `cleanupCompletedSchedules` (hapus permanen baris PwoSchedule + booking
+ * tanki terkait yg sudah tidak relevan lagi). */
 async function getOrdersWithRealInput(section: "PREMIX" | "AFTERMIX", orders: string[]): Promise<Set<string>> {
   if (orders.length === 0) return new Set();
-  const logs = await prisma.premixAftermixLog.findMany({
-    where: { section, order: { in: orders } },
-    orderBy: { timestamp: "desc" },
-    select: { order: true, start: true },
-  });
+  const [logs, masterOrders] = await Promise.all([
+    prisma.premixAftermixLog.findMany({
+      where: { section, order: { in: orders } },
+      orderBy: { timestamp: "desc" },
+      select: { order: true, start: true },
+    }),
+    prisma.masterOrder.findMany({ where: { order: { in: orders } }, select: { order: true, pctGR: true } }),
+  ]);
   const latestStartedByOrder = new Map<string, boolean>();
   for (const r of logs) {
     if (!latestStartedByOrder.has(r.order)) latestStartedByOrder.set(r.order, r.start != null);
   }
-  return new Set(Array.from(latestStartedByOrder.entries()).filter(([, started]) => started).map(([order]) => order));
+  const done = new Set(Array.from(latestStartedByOrder.entries()).filter(([, started]) => started).map(([order]) => order));
+  for (const m of masterOrders) {
+    const pctGRValue = parsePctGR(m.pctGR);
+    if (pctGRValue !== null && pctGRValue > 95) done.add(m.order);
+  }
+  return done;
 }
 
 premixAftermixRouter.get(
@@ -766,12 +784,21 @@ premixAftermixRouter.get(
   })
 );
 
-/** Hapus permanen baris PwoSchedule yg Order-nya SUDAH diproses beneran
- * (2026-11-10, instruksi eksplisit user) -- housekeeping, SAMA pola dgn
- * `cleanupReleasedBookings` di lib/tankBooking.ts: `GET /pwo-schedule` di
+/** Hapus permanen baris PwoSchedule yg Order-nya SUDAH diproses/selesai
+ * beneran (2026-11-10, instruksi eksplisit user) -- housekeeping, SAMA pola
+ * dgn `cleanupReleasedBookings` di lib/tankBooking.ts: `GET /pwo-schedule` di
  * atas SUDAH menyembunyikannya scr live/langsung (tidak perlu nunggu ini),
  * fungsi INI cuma membersihkan baris fisiknya dari database supaya tidak
- * numpuk selamanya. Dipanggil berkala oleh bookingCleanupScheduler.ts. */
+ * numpuk selamanya. Dipanggil berkala oleh bookingCleanupScheduler.ts.
+ *
+ * Ikut hapus booking tanki aktif Order-order ini juga di section yg sama
+ * (2026-12-03, instruksi eksplisit user -- laporan nyata Order 1020054281:
+ * SEBELUMNYA fungsi ini cuma menghapus kartu PwoSchedule, booking tanki
+ * aslinya (TankManualInput) dibiarkan nyangkut selamanya -- BEDA dgn tombol
+ * ✕ manual di Kalender yg SUDAH diperbaiki (2026-11-24) utk menghapus
+ * keduanya sekaligus. Sekarang housekeeping berkala ini disamakan: begitu
+ * Order terdeteksi "selesai" (lihat `getOrdersWithRealInput`), KEDUA baris
+ * (jadwal + booking) langsung dibersihkan bareng, bukan cuma salah satu). */
 export async function cleanupCompletedSchedules(): Promise<number> {
   const allRows = await prisma.pwoSchedule.findMany({ select: { id: true, order: true, section: true } });
   if (allRows.length === 0) return 0;
@@ -782,12 +809,22 @@ export async function cleanupCompletedSchedules(): Promise<number> {
     else bySection.set(r.section, [r]);
   }
   const toDelete: string[] = [];
+  const doneOrdersBySection = new Map<"PREMIX" | "AFTERMIX", Set<string>>();
   for (const [section, rows] of bySection) {
-    const started = await getOrdersWithRealInput(section, Array.from(new Set(rows.map((r) => r.order))));
-    for (const r of rows) if (started.has(r.order)) toDelete.push(r.id);
+    const done = await getOrdersWithRealInput(section, Array.from(new Set(rows.map((r) => r.order))));
+    doneOrdersBySection.set(section, done);
+    for (const r of rows) if (done.has(r.order)) toDelete.push(r.id);
   }
-  if (toDelete.length === 0) return 0;
-  await prisma.pwoSchedule.deleteMany({ where: { id: { in: toDelete } } });
+  if (toDelete.length > 0) {
+    await prisma.pwoSchedule.deleteMany({ where: { id: { in: toDelete } } });
+  }
+  for (const [section, orders] of doneOrdersBySection) {
+    if (orders.size === 0) continue;
+    const prefix = section === "PREMIX" ? "Booking Premix" : "Booking Aftermix";
+    await prisma.tankManualInput.deleteMany({
+      where: { order: { in: Array.from(orders) }, remark: { startsWith: prefix } },
+    });
+  }
   return toDelete.length;
 }
 

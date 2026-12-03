@@ -1,4 +1,5 @@
 import { prisma } from "./prisma";
+import { parsePctGR } from "./pctGr";
 
 /** "Booking tanki" (2026-09-20, instruksi eksplisit user) -- tombol Booking di
  * pop-up Info Proses (Premix/Aftermix) menyimpan baris TankManualInput dgn
@@ -46,6 +47,16 @@ async function isBookingRowReleased(booking: { id: string; order: string; codeTa
   if (!section) return false;
   const hasRealInput = await prisma.premixAftermixLog.findFirst({ where: { order: booking.order, section } });
   if (hasRealInput) return true;
+  // %GR Order ini (Master Data Referensi Order/PO, upload Cooispi) SUDAH
+  // >95% -- SAP sudah anggap Order ini nyaris tuntas (SAMA ambang "Done" yg
+  // dipakai dashboard.routes.ts, lihat parsePctGR) -- booking dianggap gugur
+  // jg, BUKAN cuma nunggu Start Premix/Aftermix diisi manual (2026-12-03,
+  // instruksi eksplisit user -- laporan nyata Order 1020054281: booking
+  // nyangkut selamanya krn tidak pernah py input MES sama sekali walau
+  // SAP-nya sendiri sudah selesai).
+  const master = await prisma.masterOrder.findUnique({ where: { order: booking.order }, select: { pctGR: true } });
+  const pctGRValue = parsePctGR(master?.pctGR);
+  if (pctGRValue !== null && pctGRValue > 95) return true;
   const [reusedByPremixAftermix, reusedByMilling, reusedByColourMatching] = await Promise.all([
     prisma.premixAftermixLog.findFirst({
       where: { codeTanki: booking.codeTanki, order: { not: booking.order }, timestamp: { gt: booking.timestamp } },

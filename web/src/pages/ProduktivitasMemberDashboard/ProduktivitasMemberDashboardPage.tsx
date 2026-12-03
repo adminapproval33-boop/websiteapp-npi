@@ -164,11 +164,17 @@ function StageRankingCard({
   members,
   rangeDays,
   onSelectMember,
+  showMedal,
 }: {
   stage: StageTopResult;
   members: StageTopMember[];
   rangeDays: number;
   onSelectMember: (nik: string) => void;
+  /** Ikon medali (🥇🥈🥉) di badge peringkat avatar -- HANYA utk mode "Top 5
+   * Tertinggi" (2026-12-03, instruksi eksplisit user: jangan dikasih medali
+   * di "Top 5 Terendah", krn medali semestinya penghargaan). Mode Terendah
+   * tetap pakai badge nomor polos spt sebelumnya (TIDAK dihapus). */
+  showMedal: boolean;
 }) {
   // Math.max(1, ...) (BUKAN `members[0]?.output`) -- harus tetap benar baik
   // utk `top` (descending, terbesar di posisi 0) MAUPUN `bottom` (ascending,
@@ -207,8 +213,12 @@ function StageRankingCard({
                   <div className={`flex h-9 w-9 items-center justify-center rounded-full text-[11px] font-bold text-white ${AVATAR_COLORS[i % AVATAR_COLORS.length]}`}>
                     {initials(m.fullName)}
                   </div>
-                  <div className={`absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold text-white ring-2 ring-white ${rank.badge}`}>
-                    {i + 1}
+                  <div
+                    className={`absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full font-bold ring-2 ring-white ${rank.badge} ${
+                      i < 3 ? "text-white" : "text-black"
+                    } ${showMedal && i < 3 ? "text-xs not-italic" : "text-[9px]"}`}
+                  >
+                    {showMedal && i < 3 ? ["🥇", "🥈", "🥉"][i] : i + 1}
                   </div>
                 </div>
                 <div className="flex min-w-0 flex-1 flex-col">
@@ -367,6 +377,27 @@ export default function ProduktivitasMemberDashboardPage() {
         .then((r) => r.data),
   });
 
+  // Status "Top 5 Tertinggi per Tahap" per NIK (2026-12-03, instruksi eksplisit
+  // user: kolom Member di tabel utama & popup Riwayat Produktivitas SAMA2
+  // menampilkan ini) -- cek langsung ke `stage.top` (BUKAN `bottom`, SELALU
+  // "Tertinggi" terlepas dari toggle `stageRankMode` yg aktif di panel Top 5,
+  // krn data top & bottom sama2 selalu ada di 1 response query yg sama),
+  // catat index-nya per tahap (dasar medali sesuai urutan di bawah) -- 1 NIK
+  // bisa punya >1 hit kalau dia Top 5 di beberapa tahap sekaligus.
+  const topStatusByNik = useMemo(() => {
+    const map = new Map<string, { label: string; rank: number }[]>();
+    for (const s of topByStageQuery.data?.stages ?? []) {
+      s.top.forEach((m, idx) => {
+        const list = map.get(m.nik) ?? [];
+        list.push({ label: s.label, rank: idx });
+        map.set(m.nik, list);
+      });
+    }
+    return map;
+  }, [topByStageQuery.data]);
+
+  const drillDownTopStatus = useMemo(() => (drillDownNik ? topStatusByNik.get(drillDownNik) ?? [] : []), [drillDownNik, topStatusByNik]);
+
   // Popup "Output per Tahap" 1 member -- ikut Dari/Sampai Tanggal & Plant yg
   // SAMA dgn kartu Top 5 per Tahap (BUKAN Departemen, lihat komentar backend
   // `buildMemberStageBreakdown`: tidak relevan utk data 1 orang yg sudah
@@ -395,21 +426,44 @@ export default function ProduktivitasMemberDashboardPage() {
     {
       key: "fullName",
       label: "Member",
-      render: (r) => (
-        // "className=btn-link" SEBELUMNYA dipakai tapi class itu TIDAK PERNAH
-        // ada di CSS app ini (2026-12-02, bugfix laporan nyata user: kolom
-        // Member kelihatan spt teks polos, tidak kelihatan bisa diklik) --
-        // diganti ke pola <span> cursor:pointer+underline yg SAMA PERSIS
-        // dipakai kolom Start/Finish/Remark klikable di
-        // ProductionOrderDashboardPage.tsx, supaya konsisten se-app.
-        <span
-          onClick={() => setDrillDownNik(r.nik)}
-          title="Klik utk lihat riwayat produktivitas member ini"
-          style={{ cursor: "pointer", textDecoration: "underline" }}
-        >
-          {r.fullName}
-        </span>
-      ),
+      render: (r) => {
+        const hits = topStatusByNik.get(r.nik) ?? [];
+        return (
+          // "className=btn-link" SEBELUMNYA dipakai tapi class itu TIDAK PERNAH
+          // ada di CSS app ini (2026-12-02, bugfix laporan nyata user: kolom
+          // Member kelihatan spt teks polos, tidak kelihatan bisa diklik) --
+          // diganti ke pola <span> cursor:pointer+underline yg SAMA PERSIS
+          // dipakai kolom Start/Finish/Remark klikable di
+          // ProductionOrderDashboardPage.tsx, supaya konsisten se-app. Badge
+          // "Medali + Tahap" (2026-12-03, instruksi eksplisit user: ganti dari
+          // ikon bintang polos -- format "Nama Member + Medali (Tahap
+          // Prosesnya)", SAMA PERSIS badge yg dipakai popup Riwayat
+          // Produktivitas, lihat `drillDownTopStatus`/`topStatusByNik`) -- kalau
+          // member ini TIDAK masuk Top 5 Tertinggi di tahap manapun, tidak ada
+          // badge sama sekali (nama polos).
+          <span
+            onClick={() => setDrillDownNik(r.nik)}
+            title="Klik utk lihat riwayat produktivitas member ini"
+            className="inline-flex flex-wrap cursor-pointer items-center gap-1.5"
+          >
+            <span style={{ textDecoration: "underline" }}>{r.fullName}</span>
+            {hits.map((hit) => {
+              const rank = RANK_STYLE[hit.rank] ?? RANK_STYLE[RANK_STYLE.length - 1];
+              return (
+                <span
+                  key={hit.label}
+                  className={`inline-flex items-center gap-1 rounded-full py-1 pl-1 pr-1.5 font-bold text-black ${rank.badge}`}
+                >
+                  <span className={`not-italic leading-none ${hit.rank < 3 ? "text-2xl" : "text-[10px]"}`}>
+                    {hit.rank < 3 ? ["🥇", "🥈", "🥉"][hit.rank] : `#${hit.rank + 1}`}
+                  </span>
+                  <span className="text-[10px] italic">({hit.label})</span>
+                </span>
+              );
+            })}
+          </span>
+        );
+      },
       csvValue: (r) => r.fullName,
     },
     { key: "nik", label: "NIK", render: (r) => r.nik, csvValue: (r) => r.nik },
@@ -451,7 +505,7 @@ export default function ProduktivitasMemberDashboardPage() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div className="panel">
-        <div className="panel-header">Dashboard Produktivitas Member</div>
+        <div className="panel-header">🔍 Dashboard Produktivitas Member</div>
         <div className="panel-body">
           {isSelfOnly && (
             <p style={{ fontSize: "0.82rem", color: "var(--text-muted)", marginTop: 0 }}>
@@ -504,13 +558,17 @@ export default function ProduktivitasMemberDashboardPage() {
 
       {summary && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12 }}>
-          <KpiCard label={`Total Output KG/Ltr${isSelfOnly ? "" : ` (${summary.memberCount} member)`}`} value={summary.totalOutputActual.toLocaleString("id-ID")} />
-          <KpiCard label="Total Order" value={String(summary.totalOrderCount)} />
+          <KpiCard
+            label={`Total Output KG/Ltr${isSelfOnly ? "" : ` (${summary.memberCount} member)`}`}
+            value={summary.totalOutputActual.toLocaleString("id-ID")}
+            icon="📦"
+          />
+          <KpiCard label="Total Order" value={String(summary.totalOrderCount)} icon="🧾" />
         </div>
       )}
 
       <div className="panel">
-        <div className="panel-header">Tabel List Output Member</div>
+        <div className="panel-header">📋 Tabel List Output Member</div>
         <div className="panel-body">
           {listQuery.isLoading ? (
             <p>Memuat...</p>
@@ -535,7 +593,7 @@ export default function ProduktivitasMemberDashboardPage() {
 
       <div className="panel">
         <div className="panel-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-          <span>Top 5 per Tahap</span>
+          <span>🏆 Top 5 per Tahap</span>
           <div style={{ display: "flex", gap: 6 }}>
             <button type="button" className={`btn ${stageRankMode === "top" ? "" : "btn-outline"}`} onClick={() => setStageRankMode("top")}>
               Top 5 Tertinggi per Tahap
@@ -574,6 +632,7 @@ export default function ProduktivitasMemberDashboardPage() {
                   members={stageRankMode === "top" ? s.top : s.bottom}
                   rangeDays={topByStageQuery.data?.rangeDays ?? 1}
                   onSelectMember={setStageBreakdownNik}
+                  showMedal={stageRankMode === "top"}
                 />
               ))}
             </div>
@@ -582,7 +641,7 @@ export default function ProduktivitasMemberDashboardPage() {
       </div>
 
       <div className="panel">
-        <div className="panel-header">Grafik Tren Output Harian per Member</div>
+        <div className="panel-header">📈 Grafik Tren Output Harian per Member</div>
         <div className="panel-body">
           {isFullAccess && (
             <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
@@ -616,14 +675,17 @@ export default function ProduktivitasMemberDashboardPage() {
 
       <div className="panel">
         <div className="panel-body">
-          <p style={{ fontSize: "0.75rem", color: "var(--text-muted)", margin: 0 }}>
-            <strong>Rumus KPI:</strong> Output KG/Ltr = qty aktual tercatat di tahap Milling (qtyAct) & Packing (qty/pcs per
-            member); khusus Colour Matching diambil dari Order Qty, khusus Premix & Aftermix diambil dari Qty/Man (Liter) --
-            kolom-kolom ini tidak punya qty aktual sendiri (dibagi rata sejumlah member) -- Bongkaran tidak punya qty aktual
-            terpisah dari rencana sama sekali, jadi tidak ikut dihitung. Order = jumlah nomor Order BERBEDA (bukan jumlah
-            baris proses) dengan Finish terisi, lintas semua tahap -- 1 Order yang disentuh di beberapa tahap/baris tetap
-            dihitung satu kali saja.
-          </p>
+          <div className="flex items-start gap-3 rounded-xl bg-rose-50 p-3">
+            <span className="text-base leading-none">📐</span>
+            <p className="m-0 text-[0.75rem] leading-relaxed text-slate-500">
+              <strong className="text-slate-700">Rumus KPI:</strong> Output KG/Ltr = qty aktual tercatat di tahap Milling
+              (qtyAct) & Packing (qty/pcs per member); khusus Colour Matching diambil dari Order Qty, khusus Premix &
+              Aftermix diambil dari Qty/Man (Liter) -- kolom-kolom ini tidak punya qty aktual sendiri (dibagi rata sejumlah
+              member) -- Bongkaran tidak punya qty aktual terpisah dari rencana sama sekali, jadi tidak ikut dihitung.
+              Order = jumlah nomor Order BERBEDA (bukan jumlah baris proses) dengan Finish terisi, lintas semua tahap -- 1
+              Order yang disentuh di beberapa tahap/baris tetap dihitung satu kali saja.
+            </p>
+          </div>
         </div>
       </div>
 
@@ -650,6 +712,31 @@ export default function ProduktivitasMemberDashboardPage() {
 
       {drillDownNik && (
         <Modal title={`Riwayat Produktivitas — ${nikToName.get(drillDownNik) ?? drillDownNik}`} onClose={() => setDrillDownNik(null)} width={960}>
+          <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="mb-1.5 text-[0.8rem] font-bold text-slate-700">🏆 Status Top 5 Tertinggi per Tahap</div>
+            {drillDownTopStatus.length === 0 ? (
+              <p className="m-0 text-[0.78rem] text-slate-500">
+                Member ini TIDAK masuk Top 5 Tertinggi di tahap manapun pada rentang & filter saat ini.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {drillDownTopStatus.map((hit) => {
+                  const rank = RANK_STYLE[hit.rank] ?? RANK_STYLE[RANK_STYLE.length - 1];
+                  return (
+                    <span
+                      key={hit.label}
+                      className={`inline-flex items-center gap-1.5 rounded-full py-1 pl-1.5 pr-2.5 font-bold text-black ${rank.badge}`}
+                    >
+                      <span className={`not-italic leading-none ${hit.rank < 3 ? "text-3xl" : "text-[0.75rem]"}`}>
+                        {hit.rank < 3 ? ["🥇", "🥈", "🥉"][hit.rank] : `#${hit.rank + 1}`}
+                      </span>
+                      <span className="text-[0.75rem] italic">{hit.label}</span>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
           {detailQuery.isLoading ? (
             <p>Memuat...</p>
           ) : (
@@ -691,11 +778,16 @@ export default function ProduktivitasMemberDashboardPage() {
   );
 }
 
-function KpiCard({ label, value }: { label: string; value: string }) {
+function KpiCard({ label, value, icon }: { label: string; value: string; icon: string }) {
   return (
-    <div className="panel" style={{ padding: "14px 16px" }}>
-      <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>{label}</div>
-      <div style={{ fontSize: "1.5rem", fontWeight: 700 }}>{value}</div>
+    <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-rose-500 to-rose-700 text-lg">
+        {icon}
+      </span>
+      <div className="min-w-0">
+        <div className="truncate text-[0.78rem] text-slate-500">{label}</div>
+        <div className="text-xl font-extrabold text-slate-800">{value}</div>
+      </div>
     </div>
   );
 }

@@ -387,7 +387,13 @@ interface MemberAccumulator {
   names: Set<string>;
   outputActual: number;
   outputTarget: number;
-  woCompletedCount: number;
+  /** Nomor Order DISTINCT yg pernah diproses member ini (2026-12-03, ganti
+   * dari "WO/Batch Selesai" yg sebelumnya ngitung jumlah BARIS proses dgn
+   * Finish terisi -- 1 Order kadang kepecah jadi beberapa baris/tanki per
+   * tahap, mis. "tanki turunan" di Milling, jadi hitungan baris bisa lebih
+   * besar drpd jumlah Order aslinya. Set, bukan counter polos, supaya Order
+   * yg sama disentuh di BEBERAPA tahap/baris tetap dihitung SATU kali saja). */
+  orders: Set<string>;
   onTimeCount: number;
   onTimeEligibleCount: number;
   cycleTimeHoursSum: number;
@@ -403,7 +409,7 @@ function ensureAcc(map: Map<string, MemberAccumulator>, nik: string): MemberAccu
       names: new Set(),
       outputActual: 0,
       outputTarget: 0,
-      woCompletedCount: 0,
+      orders: new Set(),
       onTimeCount: 0,
       onTimeEligibleCount: 0,
       cycleTimeHoursSum: 0,
@@ -436,7 +442,11 @@ export interface MemberKpiRow {
   outputActual: number;
   outputTarget: number;
   pctAchievement: number | null;
-  woCompletedCount: number;
+  /** Jumlah Order (nomor Order DISTINCT) yg diproses member ini, lintas SEMUA
+   * tahap (Premix, Milling, Aftermix, Colour Matching, Bongkaran, Packing)
+   * dalam rentang tanggal yg dipilih -- 2026-12-03 instruksi eksplisit user,
+   * ganti dari "WO/Batch Selesai" (dulu ngitung baris, bukan Order). */
+  orderCount: number;
   onTimeRate: number | null;
   onTimeEligibleCount: number;
   avgCycleTimeHours: number | null;
@@ -472,7 +482,7 @@ async function buildMemberKpiRows(f: Filters): Promise<{ rows: MemberKpiRow[]; u
       const a = ensureAcc(acc, m.nik!);
       a.names.add(m.name);
       a.stagesTouched.add(t.stage);
-      a.woCompletedCount += 1;
+      a.orders.add(t.order);
       if (STAGES_WITH_OUTPUT_QTY.has(t.stage) && t.actualQtyTotal !== null) {
         a.outputActual += memberOutputQty(t, m, headcount);
         if (t.targetQty !== null) a.outputTarget += memberTargetQty(t, headcount);
@@ -506,7 +516,7 @@ async function buildMemberKpiRows(f: Filters): Promise<{ rows: MemberKpiRow[]; u
       outputActual: round2(a.outputActual),
       outputTarget: round2(a.outputTarget),
       pctAchievement: a.outputTarget > 0 ? round2((a.outputActual / a.outputTarget) * 100) : null,
-      woCompletedCount: a.woCompletedCount,
+      orderCount: a.orders.size,
       onTimeRate: a.onTimeEligibleCount > 0 ? round2((a.onTimeCount / a.onTimeEligibleCount) * 100) : null,
       onTimeEligibleCount: a.onTimeEligibleCount,
       avgCycleTimeHours: a.cycleTimeSampleCount > 0 ? round2(a.cycleTimeHoursSum / a.cycleTimeSampleCount) : null,
@@ -671,5 +681,240 @@ produktivitasMemberRouter.get(
     });
 
     res.json({ success: true, data: { from: fromStr, to: toStr, granularity, niks, series } });
+  })
+);
+
+// ===================== Top 5 per Tahap (2026-12-03, instruksi eksplisit user) =====================
+
+/** Tahap yg diikutkan ke panel "Top 5 Tertinggi per Tahap" -- SAMA 5 tahap yg
+ * py Output Aktual di tabel Ranking utama (lihat STAGES_WITH_OUTPUT_QTY),
+ * MINUS Bongkaran (tidak py qty aktual sama sekali). "Spray Man (Approval)"
+ * ditambahkan TERPISAH di bawah (lihat `buildTopByStage`) -- BUKAN StageKey
+ * biasa krn sumber datanya beda tabel (ApprovalSchedule, bukan salah satu
+ * dari fetchStageTouches) & SENGAJA TIDAK ikut ke tabel Ranking utama
+ * (dikonfirmasi eksplisit user: "Terpisah, hanya untuk panel Top 5 per
+ * Tahap" -- member yg jadi Spray Man TIDAK ikut menambah Output KG/Ltr atau
+ * Tahap Disentuh di tabel Ranking). */
+const STAGES_FOR_TOP_RANKING: StageKey[] = ["PREMIX", "MILLING", "AFTERMIX", "COLOUR_MATCHING", "PACKING"];
+
+export interface StageTopMember {
+  nik: string;
+  fullName: string;
+  output: number;
+}
+
+export interface StageTopResult {
+  stage: string;
+  label: string;
+  top: StageTopMember[];
+  /** 5 member dgn Output TERENDAH di tahap ini (2026-12-03, instruksi
+   * eksplisit user: "Top 5 Terendah per Tahap", tampilan & fitur sama dgn
+   * `top`) -- HANYA di antara member yg tersentuh tahap ini (lihat komentar
+   * lengkap di `buildStageResult`), diurutkan menaik (posisi #1 = PALING
+   * rendah). */
+  bottom: StageTopMember[];
+  /** Total Output tahap ini, dijumlah dari SEMUA member yg tersentuh (bukan
+   * cuma Top 5) -- dasar hitung `avgPerDay`, 2026-12-03 instruksi eksplisit
+   * user. */
+  totalOutput: number;
+  /** Rata-rata Output tahap ini = totalOutput ÷ jumlah hari PADA RENTANG
+   * TANGGAL YG DIFILTER user (2026-12-03, koreksi eksplisit user -- BUKAN
+   * "per 1 hari kalender" yg berdiri sendiri, tapi rata-rata atas seluruh
+   * rentang yg dipilih: misal user filter 60 hari, maka dibagi 60; filter 7
+   * hari, dibagi 7 -- lihat `rangeDays` di response utk angka pembaginya).
+   * SENGAJA ditampilkan TERPISAH dari bar Output per-member (yg masih angka
+   * TOTAL selama rentang, BUKAN hasil bagi ini) krn satuannya beda
+   * (dikonfirmasi eksplisit user: jangan digabung ke skala bar yg sama,
+   * supaya tidak menyesatkan). */
+  avgPerDay: number;
+}
+
+/** Filter panel "Top 5 per Tahap" SENGAJA mengabaikan filter "Tahap/Line
+ * Produksi" milik tabel Ranking utama (panel ini justru tujuannya memecah
+ * SEMUA tahap sekaligus) -- tapi tetap ikut filter Dari/Sampai Tanggal,
+ * Departemen, Plant, & self-scope (`nik`), SAMA PERSIS dgn tabel Ranking. */
+async function buildTopByStage(f: Omit<Filters, "section">): Promise<{ stages: StageTopResult[]; rangeDays: number }> {
+  const touches = await fetchStageTouches({ ...f, section: null });
+  const perStage = new Map<StageKey, Map<string, number>>();
+  for (const stage of STAGES_FOR_TOP_RANKING) perStage.set(stage, new Map());
+
+  for (const t of touches) {
+    if (!perStage.has(t.stage) || !STAGES_WITH_OUTPUT_QTY.has(t.stage) || t.actualQtyTotal === null) continue;
+    const identified = t.members.filter((m) => m.nik);
+    if (f.nik && !identified.some((m) => m.nik === f.nik)) continue;
+    const headcount = identified.length || 1;
+    const bucket = perStage.get(t.stage)!;
+    for (const m of identified) {
+      if (f.nik && m.nik !== f.nik) continue;
+      bucket.set(m.nik!, (bucket.get(m.nik!) ?? 0) + memberOutputQty(t, m, headcount));
+    }
+  }
+
+  // Spray Man (Approval) -- dikonfirmasi eksplisit user (2026-12-03): "pakai
+  // kolom Order Qty saja", seluruhnya diatribusikan ke 1 Spray Man (bukan
+  // dibagi, krn cuma 1 orang per baris, beda dari tahap lain yg `members`-nya
+  // array). "Selesai" = Finish App terisi (satu2nya milestone akhir tahap
+  // ini, analog `finish` di tahap lain).
+  const approvalRows = await prisma.approvalSchedule.findMany({
+    where: {
+      finishApp: { not: null, gte: f.from, lte: f.to },
+      ...(f.plant ? { OR: [{ plant: f.plant }, { iuPlant: f.plant }] } : {}),
+    },
+    select: { orderQty: true, sprayManNik: true },
+  });
+  const approvalBucket = new Map<string, number>();
+  for (const r of approvalRows) {
+    const nik = r.sprayManNik?.trim();
+    if (!nik) continue;
+    if (f.nik && nik !== f.nik) continue;
+    const qty = parseQtyNumber(r.orderQty) ?? 0;
+    approvalBucket.set(nik, (approvalBucket.get(nik) ?? 0) + qty);
+  }
+
+  const allNiks = new Set<string>();
+  for (const bucket of perStage.values()) for (const nik of bucket.keys()) allNiks.add(nik);
+  for (const nik of approvalBucket.keys()) allNiks.add(nik);
+
+  const employees = allNiks.size
+    ? await prisma.masterEmployee.findMany({
+        where: { employeeId: { in: Array.from(allNiks) } },
+        select: { employeeId: true, fullName: true, departemen: true },
+      })
+    : [];
+  const empByNik = new Map(employees.map((e) => [e.employeeId, e]));
+
+  // Jumlah hari di rentang tanggal yg difilter -- dasar bagi `avgPerDay`.
+  // Dibulatkan KE ATAS (bukan ke bawah) supaya rentang kurang dari 1 hari
+  // penuh (mis. filter "hari ini" yg `to`-nya jam sekarang, belum tengah
+  // malam) tetap dianggap minimal 1 hari, bukan dibagi angka < 1 yg bikin
+  // rata-rata meledak jadi lebih besar dari total-nya sendiri.
+  const dayCount = Math.max(1, Math.ceil((f.to.getTime() - f.from.getTime()) / (24 * 60 * 60 * 1000)));
+
+  function buildStageResult(stage: string, label: string, bucket: Map<string, number>): StageTopResult {
+    let entries = Array.from(bucket.entries());
+    if (f.departemen) {
+      const want = f.departemen.trim().toLowerCase();
+      entries = entries.filter(([nik]) => (empByNik.get(nik)?.departemen ?? "").trim().toLowerCase() === want);
+    }
+    const totalOutput = entries.reduce((sum, [, v]) => sum + v, 0);
+    entries.sort((a, b) => b[1] - a[1]); // descending -- dasar `top` & `bottom` sekaligus.
+    const toMember = ([nik, output]: [string, number]): StageTopMember => ({
+      nik,
+      fullName: empByNik.get(nik)?.fullName ?? nik,
+      output: Math.round(output * 100) / 100,
+    });
+    const top = entries.slice(0, 5).map(toMember);
+    // "Top 5 Terendah per Tahap" (2026-12-03, instruksi eksplisit user, tampilan
+    // & fitur SAMA dgn Top 5 Tertinggi) -- 5 TERAKHIR dari urutan descending yg
+    // SAMA (bukan query/urutan terpisah), lalu dibalik supaya member PALING
+    // RENDAH tampil di posisi #1 (konsisten dgn makna "Terendah" = peringkat 1
+    // justru yg paling sedikit output-nya). HANYA di antara member yg memang
+    // tersentuh tahap ini (bucket ini tidak berisi member yg sama sekali tidak
+    // pernah kerja di tahap ini -- "Terendah" di sini berarti "paling sedikit
+    // DI ANTARA yg mengerjakan", bukan "yg sama sekali tidak kerja").
+    const bottom = entries.slice(-5).reverse().map(toMember);
+    return {
+      stage,
+      label,
+      top,
+      bottom,
+      totalOutput: Math.round(totalOutput * 100) / 100,
+      avgPerDay: Math.round((totalOutput / dayCount) * 100) / 100,
+    };
+  }
+
+  // Urutan tampil SAMA PERSIS permintaan eksplisit user (2026-12-03): Premix,
+  // Milling, Aftermix, Colour Matching, Spray Man (Approval), Packing --
+  // Approval disisipkan SEBELUM Packing, bukan di ujung (beda dari urutan
+  // `STAGES_FOR_TOP_RANKING` yg Packing-nya di akhir, krn urutan array itu
+  // dipakai jg utk inisialisasi `perStage`, tidak terkait urutan tampil).
+  const displayOrder: StageKey[] = ["PREMIX", "MILLING", "AFTERMIX", "COLOUR_MATCHING"];
+  const stages: StageTopResult[] = displayOrder.map((stage) => buildStageResult(stage, STAGE_LABELS[stage], perStage.get(stage)!));
+  stages.push(buildStageResult("APPROVAL", "Spray Man (Approval)", approvalBucket));
+  stages.push(buildStageResult("PACKING", STAGE_LABELS.PACKING, perStage.get("PACKING")!));
+  return { stages, rangeDays: dayCount };
+}
+
+produktivitasMemberRouter.get(
+  "/produktivitas-member/top-by-stage",
+  requireMenuView("produktivitasMember"),
+  asyncRoute(async (req: AuthedRequest, res) => {
+    const { from, to, fromStr, toStr } = resolveRange(req);
+    const filters = {
+      from,
+      to,
+      departemen: req.query.departemen ? String(req.query.departemen) : null,
+      plant: req.query.plant ? String(req.query.plant) : null,
+      nik: enforceSelfScope(req, req.query.nik ? String(req.query.nik) : null),
+    };
+    const { stages, rangeDays } = await buildTopByStage(filters);
+    res.json({ success: true, data: { from: fromStr, to: toStr, rangeDays, stages } });
+  })
+);
+
+/** Output 1 member, dipecah per tahap (SEMUA tahap yg pernah dia lakukan,
+ * lintas 5 tahap Output di STAGES_FOR_TOP_RANKING + Spray Man/Approval
+ * terpisah) -- dipakai popup "klik nama member" di panel Top 5 per Tahap
+ * (2026-12-03, instruksi eksplisit user: "muncul popup berapa output anak
+ * tersebut disetiap tahapan proses yang pernah dia lakukan"). Ikut filter
+ * Dari/Sampai Tanggal & Plant yg SAMA dgn panel Top 5 per Tahap (konsisten
+ * dgn panel lain di halaman ini) -- Departemen TIDAK relevan di sini (ini
+ * data 1 orang yg SUDAH diketahui, bukan filter "siapa saja yg muncul"). */
+export interface MemberStageOutput {
+  stage: string;
+  label: string;
+  output: number;
+}
+
+async function buildMemberStageBreakdown(nik: string, f: { from: Date; to: Date; plant: string | null }): Promise<MemberStageOutput[]> {
+  const touches = await fetchStageTouches({ from: f.from, to: f.to, departemen: null, plant: f.plant, section: null, nik });
+  const perStage = new Map<StageKey, number>();
+  for (const stage of STAGES_FOR_TOP_RANKING) perStage.set(stage, 0);
+
+  for (const t of touches) {
+    if (!perStage.has(t.stage) || !STAGES_WITH_OUTPUT_QTY.has(t.stage) || t.actualQtyTotal === null) continue;
+    const identified = t.members.filter((m) => m.nik);
+    const target = identified.find((m) => m.nik === nik);
+    if (!target) continue;
+    const headcount = identified.length || 1;
+    perStage.set(t.stage, (perStage.get(t.stage) ?? 0) + memberOutputQty(t, target, headcount));
+  }
+
+  const approvalRows = await prisma.approvalSchedule.findMany({
+    where: {
+      sprayManNik: nik,
+      finishApp: { not: null, gte: f.from, lte: f.to },
+      ...(f.plant ? { OR: [{ plant: f.plant }, { iuPlant: f.plant }] } : {}),
+    },
+    select: { orderQty: true },
+  });
+  const approvalOutput = approvalRows.reduce((sum, r) => sum + (parseQtyNumber(r.orderQty) ?? 0), 0);
+
+  // Urutan tampil SAMA dgn buildTopByStage (lihat komentar `displayOrder` di
+  // sana) -- Spray Man (Approval) sebelum Packing.
+  const displayOrder: StageKey[] = ["PREMIX", "MILLING", "AFTERMIX", "COLOUR_MATCHING"];
+  const result: MemberStageOutput[] = displayOrder.map((stage) => ({
+    stage,
+    label: STAGE_LABELS[stage],
+    output: Math.round((perStage.get(stage) ?? 0) * 100) / 100,
+  }));
+  result.push({ stage: "APPROVAL", label: "Spray Man (Approval)", output: Math.round(approvalOutput * 100) / 100 });
+  result.push({ stage: "PACKING", label: STAGE_LABELS.PACKING, output: Math.round((perStage.get("PACKING") ?? 0) * 100) / 100 });
+  return result;
+}
+
+produktivitasMemberRouter.get(
+  "/produktivitas-member/:nik/by-stage",
+  requireMenuView("produktivitasMember"),
+  asyncRoute(async (req: AuthedRequest, res) => {
+    const targetNik = enforceSelfScope(req, req.params.nik) ?? req.params.nik;
+    if (targetNik !== req.params.nik && req.auth!.access !== "FULL_ACCESS") {
+      throw new HttpError(403, "Akses ditolak. Anda hanya bisa melihat data produktivitas Anda sendiri.");
+    }
+    const { from, to, fromStr, toStr } = resolveRange(req);
+    const plant = req.query.plant ? String(req.query.plant) : null;
+    const emp = await prisma.masterEmployee.findUnique({ where: { employeeId: targetNik }, select: { fullName: true } });
+    const stages = await buildMemberStageBreakdown(targetNik, { from, to, plant });
+    res.json({ success: true, data: { from: fromStr, to: toStr, nik: targetNik, fullName: emp?.fullName ?? targetNik, stages } });
   })
 );

@@ -34,7 +34,7 @@ interface MemberKpiRow {
   outputActual: number;
   outputTarget: number;
   pctAchievement: number | null;
-  woCompletedCount: number;
+  orderCount: number;
   onTimeRate: number | null;
   onTimeEligibleCount: number;
   avgCycleTimeHours: number | null;
@@ -62,6 +62,27 @@ interface DetailRow {
   onTime: boolean | null;
   targetQty: number | null;
   actualQtyTotal: number | null;
+}
+
+interface StageTopMember {
+  nik: string;
+  fullName: string;
+  output: number;
+}
+
+interface StageTopResult {
+  stage: string;
+  label: string;
+  top: StageTopMember[];
+  bottom: StageTopMember[];
+  totalOutput: number;
+  avgPerDay: number;
+}
+
+interface MemberStageOutput {
+  stage: string;
+  label: string;
+  output: number;
 }
 
 const SECTION_OPTIONS = [
@@ -99,6 +120,137 @@ function NotAvailable({ label }: { label: string }) {
   );
 }
 
+// ===================== "Top 5 Tertinggi per Tahap" -- tampilan ranking card =====================
+// (2026-12-03, instruksi eksplisit user: dibuat menarik spt leaderboard
+// ranking card, referensi dribbble.com/shots/20958787 -- medali emas/perak/
+// perunggu utk 3 besar, avatar inisial berwarna, & bar proporsional thd
+// Output #1 di tahap itu, BUKAN tabel polos spt sebelumnya.)
+
+const STAGE_ICON: Record<string, string> = {
+  PREMIX: "🧪",
+  MILLING: "⚙️",
+  AFTERMIX: "🧴",
+  COLOUR_MATCHING: "🎨",
+  APPROVAL: "🖌️",
+  PACKING: "📦",
+};
+
+/** Gradasi warna per peringkat 1-5 -- emas/perak/perunggu utk 3 besar (SAMA
+ * konsep medali), abu-abu netral utk peringkat 4 & 5. Dipakai bareng utk
+ * badge nomor peringkat & warna bar proporsi di bawahnya, supaya 1 peringkat
+ * = 1 warna konsisten di kedua elemen. */
+const RANK_STYLE = [
+  { badge: "bg-gradient-to-br from-amber-400 to-yellow-500", bar: "bg-gradient-to-r from-amber-400 to-yellow-500" },
+  { badge: "bg-gradient-to-br from-slate-300 to-slate-400", bar: "bg-gradient-to-r from-slate-300 to-slate-400" },
+  { badge: "bg-gradient-to-br from-orange-300 to-amber-600", bar: "bg-gradient-to-r from-orange-300 to-amber-600" },
+  { badge: "bg-slate-300", bar: "bg-slate-300" },
+  { badge: "bg-slate-300", bar: "bg-slate-300" },
+];
+
+/** Warna avatar inisial -- dirotasi per URUTAN TAMPIL (bukan per peringkat),
+ * semata-mata supaya tiap baris kelihatan beda & tidak monoton, TIDAK
+ * membawa arti apa pun (beda dari RANK_STYLE yg memang berarti peringkat). */
+const AVATAR_COLORS = ["bg-rose-500", "bg-sky-500", "bg-emerald-500", "bg-violet-500", "bg-cyan-600"];
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
+
+function StageRankingCard({
+  stage,
+  members,
+  rangeDays,
+  onSelectMember,
+}: {
+  stage: StageTopResult;
+  members: StageTopMember[];
+  rangeDays: number;
+  onSelectMember: (nik: string) => void;
+}) {
+  // Math.max(1, ...) (BUKAN `members[0]?.output`) -- harus tetap benar baik
+  // utk `top` (descending, terbesar di posisi 0) MAUPUN `bottom` (ascending,
+  // terbesar justru di posisi TERAKHIR, 2026-12-03 instruksi eksplisit user:
+  // "Top 5 Terendah", tampilan sama dgn Top 5 Tertinggi) -- posisi array
+  // TIDAK bisa diasumsikan sama antar keduanya.
+  const maxOutput = Math.max(1, ...members.map((m) => m.output));
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="mb-1 flex items-center gap-2">
+        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-rose-50 text-base">{STAGE_ICON[stage.stage] ?? "🏭"}</span>
+        <span className="text-sm font-bold text-slate-800">{stage.label}</span>
+      </div>
+      <p
+        className="mb-3 ml-10 mt-0 text-[0.72rem] text-slate-400"
+        title={`Total Output tahap ini (semua member, bukan cuma yg ditampilkan di sini) dibagi ${rangeDays} hari -- jumlah hari pada rentang tanggal yang dipilih (Dari Tanggal s/d Sampai Tanggal), BUKAN per 1 hari kalender yang berdiri sendiri. Angka ini terpisah dari bar di bawah (bar = Total selama rentang).`}
+      >
+        Rata-rata {stage.avgPerDay.toLocaleString("id-ID")} (per {rangeDays} hari)
+      </p>
+      {members.length === 0 ? (
+        <p className="m-0 text-xs text-slate-400">Tidak ada data.</p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {members.map((m, i) => {
+            const rank = RANK_STYLE[i] ?? RANK_STYLE[RANK_STYLE.length - 1];
+            const pct = Math.max(6, Math.round((m.output / maxOutput) * 100));
+            return (
+              <button
+                key={m.nik}
+                type="button"
+                onClick={() => onSelectMember(m.nik)}
+                title={`Klik utk lihat Output ${m.fullName} di setiap tahap`}
+                className="flex items-center gap-2.5 rounded-lg p-1 text-left transition hover:bg-slate-50"
+              >
+                <div className="relative h-9 w-9 shrink-0">
+                  <div className={`flex h-9 w-9 items-center justify-center rounded-full text-[11px] font-bold text-white ${AVATAR_COLORS[i % AVATAR_COLORS.length]}`}>
+                    {initials(m.fullName)}
+                  </div>
+                  <div className={`absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold text-white ring-2 ring-white ${rank.badge}`}>
+                    {i + 1}
+                  </div>
+                </div>
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="truncate text-[0.8rem] font-semibold text-slate-700">{m.fullName}</span>
+                    <span className="shrink-0 text-[0.78rem] font-bold text-slate-800">{m.output.toLocaleString("id-ID")}</span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div className={`h-full rounded-full ${rank.bar}`} style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MemberStageBarChart({ stages }: { stages: MemberStageOutput[] }) {
+  const maxOutput = Math.max(1, ...stages.map((s) => s.output));
+  return (
+    <div className="flex flex-col gap-3">
+      {stages.map((s) => {
+        const pct = s.output > 0 ? Math.max(4, Math.round((s.output / maxOutput) * 100)) : 0;
+        return (
+          <div key={s.stage} className="flex items-center gap-3">
+            <span className="w-40 shrink-0 text-[0.8rem] font-semibold text-slate-700">
+              {STAGE_ICON[s.stage] ?? "🏭"} {s.label}
+            </span>
+            <div className="h-3 flex-1 overflow-hidden rounded-full bg-slate-100">
+              <div className="h-full rounded-full bg-gradient-to-r from-rose-400 to-rose-600" style={{ width: `${pct}%` }} />
+            </div>
+            <span className="w-20 shrink-0 text-right text-[0.8rem] font-bold text-slate-800">{s.output.toLocaleString("id-ID")}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function ProduktivitasMemberDashboardPage() {
   const { user } = useAuth();
   const isFullAccess = user?.access === "FULL_ACCESS";
@@ -108,10 +260,18 @@ export default function ProduktivitasMemberDashboardPage() {
   const [departemen, setDepartemen] = useState("");
   const [plant, setPlant] = useState("");
   const [section, setSection] = useState("");
-  const [sortKey, setSortKey] = useState<keyof MemberKpiRow>("outputActual");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [drillDownNik, setDrillDownNik] = useState<string | null>(null);
   const [selectedTrendNiks, setSelectedTrendNiks] = useState<string[]>([]);
+  // Popup "Output per Tahap" per member (2026-12-03, instruksi eksplisit
+  // user: klik nama/ikon member di kartu Top 5 per Tahap -> tampilkan bar
+  // output member itu di SEMUA tahap yg pernah dia lakukan) -- TERPISAH dari
+  // `drillDownNik` (itu modal lama, daftar WO satu-per-satu dari tabel
+  // Ranking utama; ini modal baru, ringkasan per-tahap dari kartu Top 5).
+  const [stageBreakdownNik, setStageBreakdownNik] = useState<string | null>(null);
+  // Toggle "Top 5 Tertinggi per Tahap" / "Top 5 Terendah per Tahap" (2026-12-03,
+  // instruksi eksplisit user: gabung jadi 1 panel + tombol, BUKAN 2 panel
+  // terpisah yg selalu tampil bareng spt sebelumnya).
+  const [stageRankMode, setStageRankMode] = useState<"top" | "bottom">("top");
 
   const params = useMemo(() => {
     const p = new URLSearchParams();
@@ -131,24 +291,17 @@ export default function ProduktivitasMemberDashboardPage() {
   const rows = listQuery.data?.rows ?? [];
   const isSelfOnly = listQuery.data?.isSelfOnly ?? !isFullAccess;
 
-  const sortedRows = useMemo(() => {
-    const copy = [...rows];
-    copy.sort((a, b) => {
-      const av = a[sortKey];
-      const bv = b[sortKey];
-      const an = typeof av === "number" ? av : av === null ? -Infinity : 0;
-      const bn = typeof bv === "number" ? bv : bv === null ? -Infinity : 0;
-      return sortDir === "desc" ? bn - an : an - bn;
-    });
-    return copy;
-  }, [rows, sortKey, sortDir]);
+  // Urutan tabel SELALU Output KG/Ltr tertinggi dulu -- menu "Urutkan
+  // berdasarkan" dihapus (2026-12-03, instruksi eksplisit user), jadi tidak
+  // ada lagi kontrol manual di UI utk ganti kolom/arah urutan.
+  const sortedRows = useMemo(() => [...rows].sort((a, b) => b.outputActual - a.outputActual), [rows]);
 
   const summary = useMemo(() => {
     if (rows.length === 0) return null;
     const sum = (f: (r: MemberKpiRow) => number) => rows.reduce((acc, r) => acc + f(r), 0);
     return {
       totalOutputActual: sum((r) => r.outputActual),
-      totalWoCompleted: sum((r) => r.woCompletedCount),
+      totalOrderCount: sum((r) => r.orderCount),
       memberCount: rows.length,
     };
   }, [rows]);
@@ -188,16 +341,46 @@ export default function ProduktivitasMemberDashboardPage() {
     [trendQuery.data]
   );
 
-  // Heatmap: pakai data tren yg SAMA (1 query, 2 tampilan) -- warna makin
-  // gelap makin tinggi output hari itu relatif thd nilai MAX di seluruh grid
-  // (bukan per-baris), supaya perbandingan antar member tetap adil.
-  const heatmapMax = useMemo(() => {
-    let max = 0;
-    for (const bucket of trendQuery.data?.series ?? []) {
-      for (const v of Object.values(bucket.values)) if (v > max) max = v;
-    }
-    return max || 1;
-  }, [trendQuery.data]);
+  // "Top 5 Tertinggi per Tahap" (2026-12-03, instruksi eksplisit user,
+  // menggantikan Heatmap) -- SENGAJA pakai filter sendiri TANPA `section`
+  // (panel ini justru tujuannya memecah SEMUA tahap sekaligus), tapi tetap
+  // ikut Dari/Sampai Tanggal, Departemen, & Plant spt panel lain di halaman
+  // ini. "Spray Man (Approval)" TERPISAH dari tabel Ranking utama di atas
+  // (dikonfirmasi eksplisit user: tidak ikut menambah Output KG/Ltr/Tahap
+  // Disentuh member manapun, cuma tampil di panel ini).
+  const topByStageParams = useMemo(() => {
+    const p = new URLSearchParams();
+    p.set("from", from);
+    p.set("to", to);
+    if (departemen) p.set("departemen", departemen);
+    if (plant) p.set("plant", plant);
+    return p;
+  }, [from, to, departemen, plant]);
+
+  const topByStageQuery = useQuery({
+    queryKey: ["produktivitas-member-top-by-stage", topByStageParams.toString()],
+    queryFn: () =>
+      api
+        .get<{ success: boolean; data: { rangeDays: number; stages: StageTopResult[] } }>(
+          `/dashboard/produktivitas-member/top-by-stage?${topByStageParams.toString()}`
+        )
+        .then((r) => r.data),
+  });
+
+  // Popup "Output per Tahap" 1 member -- ikut Dari/Sampai Tanggal & Plant yg
+  // SAMA dgn kartu Top 5 per Tahap (BUKAN Departemen, lihat komentar backend
+  // `buildMemberStageBreakdown`: tidak relevan utk data 1 orang yg sudah
+  // diketahui).
+  const stageBreakdownQuery = useQuery({
+    queryKey: ["produktivitas-member-stage-breakdown", stageBreakdownNik, from, to, plant],
+    queryFn: () =>
+      api
+        .get<{ success: boolean; data: { fullName: string; stages: MemberStageOutput[] } }>(
+          `/dashboard/produktivitas-member/${stageBreakdownNik}/by-stage?from=${from}&to=${to}${plant ? `&plant=${encodeURIComponent(plant)}` : ""}`
+        )
+        .then((r) => r.data),
+    enabled: !!stageBreakdownNik,
+  });
 
   const detailQuery = useQuery({
     queryKey: ["produktivitas-member-detail", drillDownNik, from, to],
@@ -230,7 +413,6 @@ export default function ProduktivitasMemberDashboardPage() {
       csvValue: (r) => r.fullName,
     },
     { key: "nik", label: "NIK", render: (r) => r.nik, csvValue: (r) => r.nik },
-    { key: "departemen", label: "Departemen", render: (r) => r.departemen ?? "-", csvValue: (r) => r.departemen ?? "" },
     {
       key: "outputActual",
       label: "Output KG/Ltr",
@@ -245,13 +427,15 @@ export default function ProduktivitasMemberDashboardPage() {
       csvValue: (r) => r.outputActual,
     },
     {
-      key: "woCompletedCount",
-      label: "WO/Batch Selesai",
+      key: "orderCount",
+      label: "Order",
       headerTooltip:
-        "Jumlah baris proses dengan kolom Finish terisi, dihitung lintas SEMUA tahap (Premix, Milling, Aftermix, Colour " +
-        "Matching, Bongkaran, Packing) di mana nama member ini tercatat, dalam rentang tanggal yang dipilih.",
-      render: (r) => r.woCompletedCount,
-      csvValue: (r) => r.woCompletedCount,
+        "Jumlah nomor Order BERBEDA (bukan jumlah baris proses) yang diproses member ini, dihitung lintas SEMUA tahap " +
+        "(Premix, Milling, Aftermix, Colour Matching, Bongkaran, Packing) dalam rentang tanggal yang dipilih -- kolom " +
+        "Finish harus terisi. 1 Order yang disentuh di beberapa tahap atau kepecah jadi beberapa baris/tanki (mis. " +
+        "\"tanki turunan\" di Milling) tetap dihitung SATU kali saja.",
+      render: (r) => r.orderCount,
+      csvValue: (r) => r.orderCount,
     },
     {
       key: "stagesTouched",
@@ -321,23 +505,13 @@ export default function ProduktivitasMemberDashboardPage() {
       {summary && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12 }}>
           <KpiCard label={`Total Output KG/Ltr${isSelfOnly ? "" : ` (${summary.memberCount} member)`}`} value={summary.totalOutputActual.toLocaleString("id-ID")} />
-          <KpiCard label="Total WO/Batch Selesai" value={String(summary.totalWoCompleted)} />
+          <KpiCard label="Total Order" value={String(summary.totalOrderCount)} />
         </div>
       )}
 
       <div className="panel">
-        <div className="panel-header">Ranking Produktivitas per Member</div>
+        <div className="panel-header">Tabel List Output Member</div>
         <div className="panel-body">
-          <div style={{ display: "flex", gap: 10, marginBottom: 10, alignItems: "center" }}>
-            <label style={{ fontSize: "0.82rem" }}>Urutkan berdasarkan:</label>
-            <select value={sortKey} onChange={(e) => setSortKey(e.target.value as keyof MemberKpiRow)}>
-              <option value="outputActual">Output KG/Ltr</option>
-              <option value="woCompletedCount">WO/Batch Selesai</option>
-            </select>
-            <button className="btn btn-outline" type="button" onClick={() => setSortDir((d) => (d === "desc" ? "asc" : "desc"))}>
-              {sortDir === "desc" ? "↓ Tertinggi dulu" : "↑ Terendah dulu"}
-            </button>
-          </div>
           {listQuery.isLoading ? (
             <p>Memuat...</p>
           ) : (
@@ -355,6 +529,54 @@ export default function ProduktivitasMemberDashboardPage() {
               {listQuery.data.unidentifiedTouchCount} dari {listQuery.data.totalTouchCount} baris proses pada rentang ini punya
               data Member tanpa NIK (data lama) -- dikeluarkan dari ranking di atas supaya tidak salah atribusi.
             </p>
+          )}
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+          <span>Top 5 per Tahap</span>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button type="button" className={`btn ${stageRankMode === "top" ? "" : "btn-outline"}`} onClick={() => setStageRankMode("top")}>
+              Top 5 Tertinggi per Tahap
+            </button>
+            <button type="button" className={`btn ${stageRankMode === "bottom" ? "" : "btn-outline"}`} onClick={() => setStageRankMode("bottom")}>
+              Top 5 Terendah per Tahap
+            </button>
+          </div>
+        </div>
+        <div className="panel-body">
+          <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
+            {stageRankMode === "top" ? (
+              <>
+                5 member dengan Output <strong>tertinggi</strong> di masing-masing tahap, pada rentang tanggal & filter
+                Departemen/Plant yang dipilih di atas (filter "Tahap/Line Produksi" tidak berlaku di sini -- panel ini
+                memang memecah semua tahap sekaligus).
+              </>
+            ) : (
+              <>
+                5 member dengan Output <strong>TERENDAH</strong> di masing-masing tahap -- HANYA di antara member yang
+                memang tersentuh tahap itu (bukan "sama sekali tidak kerja"), pada rentang tanggal & filter yang sama.
+              </>
+            )}{" "}
+            Khusus <strong>Spray Man (Approval)</strong>: dasar hitungnya Order Qty, diatribusikan penuh ke Spray Man-nya
+            (bukan dibagi, krn 1 Order cuma py 1 Spray Man) -- dan TIDAK ikut menambah "Output KG/Ltr"/"Tahap Disentuh" di
+            tabel Ranking di atas (dihitung terpisah).
+          </p>
+          {topByStageQuery.isLoading ? (
+            <p>Memuat...</p>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              {(topByStageQuery.data?.stages ?? []).map((s) => (
+                <StageRankingCard
+                  key={s.stage}
+                  stage={s}
+                  members={stageRankMode === "top" ? s.top : s.bottom}
+                  rangeDays={topByStageQuery.data?.rangeDays ?? 1}
+                  onSelectMember={setStageBreakdownNik}
+                />
+              ))}
+            </div>
           )}
         </div>
       </div>
@@ -393,63 +615,38 @@ export default function ProduktivitasMemberDashboardPage() {
       </div>
 
       <div className="panel">
-        <div className="panel-header">Heatmap Output per Member per Hari</div>
-        <div className="panel-body" style={{ overflowX: "auto" }}>
-          {trendPoints.length === 0 ? (
-            <p style={{ color: "var(--text-muted)" }}>Tidak ada data utk ditampilkan.</p>
-          ) : (
-            <table style={{ borderCollapse: "collapse", fontSize: "0.75rem" }}>
-              <thead>
-                <tr>
-                  <th style={{ textAlign: "left", padding: "4px 8px", position: "sticky", left: 0, background: "var(--surface)" }}>Member</th>
-                  {trendPoints.map((p) => (
-                    <th key={p.bucketKey} style={{ padding: "4px 6px", fontWeight: 400 }}>
-                      {p.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {trendSeries.map((s) => (
-                  <tr key={s.key}>
-                    <td style={{ padding: "4px 8px", position: "sticky", left: 0, background: "var(--surface)", fontWeight: 600 }}>{s.label}</td>
-                    {trendPoints.map((p) => {
-                      const v = p.values[s.key] ?? 0;
-                      const intensity = Math.min(1, v / heatmapMax);
-                      return (
-                        <td
-                          key={p.bucketKey}
-                          title={`${s.label} — ${p.bucketKey}: ${v.toLocaleString("id-ID")}`}
-                          style={{
-                            padding: "4px 6px",
-                            textAlign: "center",
-                            background: v > 0 ? `rgba(220, 38, 38, ${0.12 + intensity * 0.7})` : "transparent",
-                            color: intensity > 0.6 ? "#fff" : "inherit",
-                          }}
-                        >
-                          {v > 0 ? v.toLocaleString("id-ID") : ""}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </div>
-
-      <div className="panel">
         <div className="panel-body">
           <p style={{ fontSize: "0.75rem", color: "var(--text-muted)", margin: 0 }}>
             <strong>Rumus KPI:</strong> Output KG/Ltr = qty aktual tercatat di tahap Milling (qtyAct) & Packing (qty/pcs per
             member); khusus Colour Matching diambil dari Order Qty, khusus Premix & Aftermix diambil dari Qty/Man (Liter) --
             kolom-kolom ini tidak punya qty aktual sendiri (dibagi rata sejumlah member) -- Bongkaran tidak punya qty aktual
-            terpisah dari rencana sama sekali, jadi tidak ikut dihitung. WO/Batch Selesai = jumlah baris proses dengan Finish
-            terisi, lintas semua tahap.
+            terpisah dari rencana sama sekali, jadi tidak ikut dihitung. Order = jumlah nomor Order BERBEDA (bukan jumlah
+            baris proses) dengan Finish terisi, lintas semua tahap -- 1 Order yang disentuh di beberapa tahap/baris tetap
+            dihitung satu kali saja.
           </p>
         </div>
       </div>
+
+      {stageBreakdownNik && (
+        <Modal
+          title={`Output per Tahap — ${stageBreakdownQuery.data?.fullName ?? stageBreakdownNik}`}
+          onClose={() => setStageBreakdownNik(null)}
+          width={560}
+        >
+          {stageBreakdownQuery.isLoading ? (
+            <p>Memuat...</p>
+          ) : (
+            <>
+              <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
+                Output member ini di setiap tahap yang pernah dia lakukan, pada rentang tanggal & filter Plant yang sama
+                dengan panel Top 5 per Tahap. "Spray Man (Approval)" dasar hitungnya Order Qty (lihat catatan di panel Top 5
+                per Tahap).
+              </p>
+              <MemberStageBarChart stages={stageBreakdownQuery.data?.stages ?? []} />
+            </>
+          )}
+        </Modal>
+      )}
 
       {drillDownNik && (
         <Modal title={`Riwayat Produktivitas — ${nikToName.get(drillDownNik) ?? drillDownNik}`} onClose={() => setDrillDownNik(null)} width={960}>

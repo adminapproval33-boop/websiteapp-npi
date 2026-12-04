@@ -387,13 +387,15 @@ interface MemberAccumulator {
   names: Set<string>;
   outputActual: number;
   outputTarget: number;
-  /** Nomor Order DISTINCT yg pernah diproses member ini (2026-12-03, ganti
-   * dari "WO/Batch Selesai" yg sebelumnya ngitung jumlah BARIS proses dgn
-   * Finish terisi -- 1 Order kadang kepecah jadi beberapa baris/tanki per
-   * tahap, mis. "tanki turunan" di Milling, jadi hitungan baris bisa lebih
-   * besar drpd jumlah Order aslinya. Set, bukan counter polos, supaya Order
-   * yg sama disentuh di BEBERAPA tahap/baris tetap dihitung SATU kali saja). */
-  orders: Set<string>;
+  /** Kontribusi Order member ini (2026-12-04, instruksi eksplisit user: Order
+   * yg dikerjakan RAME-RAME dibagi jumlah member yg ngerjain, SAMA pola dgn
+   * Output Milling/Colour Matching) -- tiap baris proses yg melibatkan member
+   * ini menyumbang `1 / headcount` baris itu, DIJUMLAH lintas semua baris/
+   * tahap (bukan Set/dedupe lagi spt sebelumnya) -- jadi angkanya BISA
+   * pecahan (mis. 1 Order dikerjakan 4 orang = masing2 dapat 0.25), & 1 Order
+   * yg disentuh di BEBERAPA tahap/baris BISA menyumbang >1 kalau ditotal
+   * (beda dari definisi lama "dihitung 1x saja"). */
+  orderCount: number;
   onTimeCount: number;
   onTimeEligibleCount: number;
   cycleTimeHoursSum: number;
@@ -409,7 +411,7 @@ function ensureAcc(map: Map<string, MemberAccumulator>, nik: string): MemberAccu
       names: new Set(),
       outputActual: 0,
       outputTarget: 0,
-      orders: new Set(),
+      orderCount: 0,
       onTimeCount: 0,
       onTimeEligibleCount: 0,
       cycleTimeHoursSum: 0,
@@ -442,10 +444,13 @@ export interface MemberKpiRow {
   outputActual: number;
   outputTarget: number;
   pctAchievement: number | null;
-  /** Jumlah Order (nomor Order DISTINCT) yg diproses member ini, lintas SEMUA
-   * tahap (Premix, Milling, Aftermix, Colour Matching, Bongkaran, Packing)
-   * dalam rentang tanggal yg dipilih -- 2026-12-03 instruksi eksplisit user,
-   * ganti dari "WO/Batch Selesai" (dulu ngitung baris, bukan Order). */
+  /** Kontribusi Order member ini, lintas SEMUA tahap (Premix, Milling,
+   * Aftermix, Colour Matching, Bongkaran, Packing) dalam rentang tanggal yg
+   * dipilih -- 2026-12-03 instruksi eksplisit user, ganti dari "WO/Batch
+   * Selesai" (dulu ngitung baris, bukan Order). 2026-12-04, instruksi
+   * eksplisit user lagi: Order yg dikerjakan rame-rame dibagi jumlah member
+   * yg ngerjain (lihat komentar `MemberAccumulator.orderCount`) -- angkanya
+   * BISA PECAHAN, mis. 1 Order dikerjakan 4 orang = masing2 dapat 0.25. */
   orderCount: number;
   onTimeRate: number | null;
   onTimeEligibleCount: number;
@@ -482,7 +487,7 @@ async function buildMemberKpiRows(f: Filters): Promise<{ rows: MemberKpiRow[]; u
       const a = ensureAcc(acc, m.nik!);
       a.names.add(m.name);
       a.stagesTouched.add(t.stage);
-      a.orders.add(t.order);
+      a.orderCount += 1 / headcount;
       if (STAGES_WITH_OUTPUT_QTY.has(t.stage) && t.actualQtyTotal !== null) {
         a.outputActual += memberOutputQty(t, m, headcount);
         if (t.targetQty !== null) a.outputTarget += memberTargetQty(t, headcount);
@@ -516,7 +521,7 @@ async function buildMemberKpiRows(f: Filters): Promise<{ rows: MemberKpiRow[]; u
       outputActual: round2(a.outputActual),
       outputTarget: round2(a.outputTarget),
       pctAchievement: a.outputTarget > 0 ? round2((a.outputActual / a.outputTarget) * 100) : null,
-      orderCount: a.orders.size,
+      orderCount: round2(a.orderCount),
       onTimeRate: a.onTimeEligibleCount > 0 ? round2((a.onTimeCount / a.onTimeEligibleCount) * 100) : null,
       onTimeEligibleCount: a.onTimeEligibleCount,
       avgCycleTimeHours: a.cycleTimeSampleCount > 0 ? round2(a.cycleTimeHoursSum / a.cycleTimeSampleCount) : null,

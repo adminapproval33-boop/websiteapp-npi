@@ -484,11 +484,13 @@ export default function ProduktivitasMemberDashboardPage() {
       key: "orderCount",
       label: "Order",
       headerTooltip:
-        "Jumlah nomor Order BERBEDA (bukan jumlah baris proses) yang diproses member ini, dihitung lintas SEMUA tahap " +
-        "(Premix, Milling, Aftermix, Colour Matching, Bongkaran, Packing) dalam rentang tanggal yang dipilih -- kolom " +
-        "Finish harus terisi. 1 Order yang disentuh di beberapa tahap atau kepecah jadi beberapa baris/tanki (mis. " +
-        "\"tanki turunan\" di Milling) tetap dihitung SATU kali saja.",
-      render: (r) => r.orderCount,
+        "Jumlah Order yang diproses member ini, dihitung lintas SEMUA tahap (Premix, Milling, Aftermix, Colour Matching, " +
+        "Bongkaran, Packing) dalam rentang tanggal yang dipilih -- kolom Finish harus terisi. Order yang dikerjakan " +
+        "RAME-RAME dibagi rata jumlah member yang mengerjakan (mis. 1 Order dikerjakan 4 orang = masing-masing dapat " +
+        "0,25), jadi angkanya bisa pecahan. 1 Order yang disentuh di beberapa tahap/baris (mis. Milling lalu Packing) " +
+        "menyumbang fraksinya sendiri-sendiri di tiap tahap, dijumlah -- bisa lebih dari 1 kalau Order yang sama " +
+        "dikerjakan di banyak tahap.",
+      render: (r) => r.orderCount.toLocaleString("id-ID", { maximumFractionDigits: 2 }),
       csvValue: (r) => r.orderCount,
     },
     {
@@ -563,7 +565,11 @@ export default function ProduktivitasMemberDashboardPage() {
             value={summary.totalOutputActual.toLocaleString("id-ID")}
             icon="📦"
           />
-          <KpiCard label="Total Order" value={String(summary.totalOrderCount)} icon="🧾" />
+          <KpiCard
+            label="Total Order"
+            value={summary.totalOrderCount.toLocaleString("id-ID", { maximumFractionDigits: 2 })}
+            icon="🧾"
+          />
         </div>
       )}
 
@@ -682,8 +688,9 @@ export default function ProduktivitasMemberDashboardPage() {
               (qtyAct) & Packing (qty/pcs per member); khusus Colour Matching diambil dari Order Qty, khusus Premix &
               Aftermix diambil dari Qty/Man (Liter) -- kolom-kolom ini tidak punya qty aktual sendiri (dibagi rata sejumlah
               member) -- Bongkaran tidak punya qty aktual terpisah dari rencana sama sekali, jadi tidak ikut dihitung.
-              Order = jumlah nomor Order BERBEDA (bukan jumlah baris proses) dengan Finish terisi, lintas semua tahap -- 1
-              Order yang disentuh di beberapa tahap/baris tetap dihitung satu kali saja.
+              Order = jumlah Order dengan Finish terisi, lintas semua tahap -- Order yang dikerjakan rame-rame dibagi rata
+              jumlah member yang mengerjakan (bisa pecahan), dan 1 Order yang disentuh di beberapa tahap/baris menyumbang
+              fraksinya sendiri-sendiri di tiap tahap (dijumlah, bisa lebih dari 1).
             </p>
           </div>
         </div>

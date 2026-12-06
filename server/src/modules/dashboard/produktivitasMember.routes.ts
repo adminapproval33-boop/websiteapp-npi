@@ -606,6 +606,71 @@ produktivitasMemberRouter.get(
   })
 );
 
+export interface InactiveMember {
+  nik: string;
+  fullName: string;
+  departemen: string | null;
+  jobPosition: string | null;
+}
+
+/** Karyawan di Master Data (Data Karyawan) yg TIDAK tercatat aktif sama
+ * sekali (2026-12-06, instruksi eksplisit user: "compare data semua member
+ * produksi yg ada di Master Data Karyawan dengan yg ada di Dashboard
+ * Produktivitas Member") -- ikut filter Dari/Sampai Tanggal, Tahap/Line
+ * Produksi, Departemen, & Plant yg SAMA PERSIS dgn tabel Ranking utama
+ * (`buildMemberKpiRows`) utk tentuin siapa yg "aktif", SUPAYA "tanpa
+ * aktivitas" di sini artinya konsisten dgn apa yg sedang ditampilkan di
+ * tabel itu -- BUKAN filter/pengertian baru yg terpisah. Departemen
+ * (SAJA, bukan Plant -- lihat komentar di bawah) jg dipakai utk
+ * MENYARING daftar Master Data-nya sendiri, supaya "semua member produksi"
+ * benar2 cuma yg Departemen-nya cocok, bukan seluruh karyawan perusahaan. */
+async function buildInactiveMembers(f: Filters): Promise<InactiveMember[]> {
+  const { rows } = await buildMemberKpiRows(f);
+  const activeNiks = new Set(rows.map((r) => r.nik));
+
+  // Plant TIDAK dipakai utk menyaring Master Data di sini -- field `plant` di
+  // MasterEmployee itu "plant penempatan" karyawan (data HR), BEDA artinya
+  // dari filter "Plant / IU Plant" di halaman ini (yg soal DI MANA proses
+  // itu dikerjakan, dari baris produksi) -- menyamakan keduanya bisa salah
+  // kaprah (karyawan ybs mungkin terdaftar di plant lain tapi tetap boleh
+  // kerja lintas plant). Plant tetap ikut andil TIDAK LANGSUNG krn dipakai
+  // nentuin `activeNiks` di atas (lewat `buildMemberKpiRows`).
+  const employees = await prisma.masterEmployee.findMany({
+    where: f.departemen ? { departemen: { equals: f.departemen, mode: "insensitive" } } : undefined,
+    select: { employeeId: true, fullName: true, departemen: true, jobPosition: true },
+    orderBy: { fullName: "asc" },
+  });
+
+  return employees
+    .filter((e) => !activeNiks.has(e.employeeId))
+    .map((e) => ({ nik: e.employeeId, fullName: e.fullName, departemen: e.departemen, jobPosition: e.jobPosition }));
+}
+
+produktivitasMemberRouter.get(
+  "/produktivitas-member/inactive",
+  requireMenuView("produktivitasMember"),
+  asyncRoute(async (req: AuthedRequest, res) => {
+    // Khusus Full Access -- daftar ini menyebut NIK/nama karyawan LAIN,
+    // bukan cuma data diri sendiri (SAMA prinsip filter Departemen/Plant yg
+    // jg khusus Full Access di halaman ini).
+    if (req.auth!.access !== "FULL_ACCESS") {
+      throw new HttpError(403, "Akses ditolak. Fitur ini khusus akun Full Access.");
+    }
+    const { from, to, fromStr, toStr } = resolveRange(req);
+    const section = req.query.section ? String(req.query.section) : "";
+    const filters: Filters = {
+      from,
+      to,
+      departemen: req.query.departemen ? String(req.query.departemen) : null,
+      plant: req.query.plant ? String(req.query.plant) : null,
+      section: ALL_STAGES.includes(section as StageKey) ? (section as StageKey) : null,
+      nik: null,
+    };
+    const employees = await buildInactiveMembers(filters);
+    res.json({ success: true, data: { from: fromStr, to: toStr, departemen: filters.departemen, count: employees.length, employees } });
+  })
+);
+
 produktivitasMemberRouter.get(
   "/produktivitas-member/:nik/detail",
   requireMenuView("produktivitasMember"),

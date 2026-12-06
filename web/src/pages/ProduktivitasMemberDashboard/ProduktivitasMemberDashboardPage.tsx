@@ -85,6 +85,13 @@ interface MemberStageOutput {
   output: number;
 }
 
+interface InactiveMember {
+  nik: string;
+  fullName: string;
+  departemen: string | null;
+  jobPosition: string | null;
+}
+
 const SECTION_OPTIONS = [
   { value: "", label: "Semua Tahap" },
   { value: "PREMIX", label: "Premix" },
@@ -275,6 +282,16 @@ export default function ProduktivitasMemberDashboardPage() {
   const [plant, setPlant] = useState("");
   const [section, setSection] = useState("");
   const [drillDownNik, setDrillDownNik] = useState<string | null>(null);
+  // Popup "Riwayat Produktivitas" dibuka dari panel "Member Tanpa Aktivitas"
+  // (2026-12-06, instruksi eksplisit user: tampilan SAMA spt klik nama di
+  // "Tabel List Output Member") -- BEDA-nya, member di panel itu MEMANG
+  // tidak py aktivitas pada rentang Dari/Sampai Tanggal yg difilter (itu
+  // sebabnya dia muncul di situ), jadi kalau popup-nya tetap dibatasi rentang
+  // yg sama akan SELALU kosong (tidak berguna). `drillDownAllTime` = true
+  // utk kasus ini -- detailQuery di bawah lewati batas "Dari Tanggal" sama
+  // sekali (tampilkan SELURUH riwayat member itu sampai hari ini), supaya
+  // "semua data yang pernah dikerjakan" beneran kelihatan.
+  const [drillDownAllTime, setDrillDownAllTime] = useState(false);
   const [selectedTrendNiks, setSelectedTrendNiks] = useState<string[]>([]);
   // Popup "Output per Tahap" per member (2026-12-03, instruksi eksplisit
   // user: klik nama/ikon member di kartu Top 5 per Tahap -> tampilkan bar
@@ -310,6 +327,35 @@ export default function ProduktivitasMemberDashboardPage() {
 
   const rows = listQuery.data?.rows ?? [];
   const isSelfOnly = listQuery.data?.isSelfOnly ?? !isFullAccess;
+
+  // "Member Tanpa Aktivitas" (2026-12-06, instruksi eksplisit user: compare
+  // semua karyawan Master Data > Data Karyawan dgn yg tercatat aktif di
+  // halaman ini) -- SELALU Departemen "Production" (instruksi eksplisit user
+  // berikutnya: "cukup tampilkan member Departemen Production saja", BUKAN
+  // ikut filter Departemen bebas di atas) -- Dari/Sampai Tanggal, Tahap/Line
+  // Produksi, & Plant tetap ikut filter yg sama dgn tabel Ranking utama.
+  // Khusus Full Access (lihat komentar backend) -- query di-skip total utk
+  // akun biasa.
+  const inactiveParams = useMemo(() => {
+    const p = new URLSearchParams();
+    p.set("from", from);
+    p.set("to", to);
+    p.set("departemen", "Production");
+    if (plant) p.set("plant", plant);
+    if (section) p.set("section", section);
+    return p;
+  }, [from, to, plant, section]);
+
+  const inactiveQuery = useQuery({
+    queryKey: ["produktivitas-member-inactive", inactiveParams.toString()],
+    queryFn: () =>
+      api
+        .get<{ success: boolean; data: { departemen: string | null; count: number; employees: InactiveMember[] } }>(
+          `/dashboard/produktivitas-member/inactive?${inactiveParams.toString()}`
+        )
+        .then((r) => r.data),
+    enabled: isFullAccess,
+  });
 
   // Urutan tabel ikut filter "berdasarkan Output KG/Ltr atau per Order"
   // (2026-12-06, instruksi eksplisit user) -- menu "Urutkan berdasarkan"
@@ -355,7 +401,16 @@ export default function ProduktivitasMemberDashboardPage() {
     enabled: rows.length > 0 || !isFullAccess,
   });
 
-  const nikToName = useMemo(() => new Map(rows.map((r) => [r.nik, r.fullName])), [rows]);
+  // Ikut gabungkan nama dari `inactiveQuery` juga (2026-12-06, instruksi
+  // eksplisit user: klik nama di panel "Member Tanpa Aktivitas" jg buka popup
+  // ini) -- member di panel itu TIDAK ADA di `rows` (itulah sebabnya dia
+  // dianggap "tanpa aktivitas"), jadi tanpa ini judul popup-nya cuma
+  // nampilin NIK polos, bukan nama aslinya.
+  const nikToName = useMemo(() => {
+    const map = new Map(rows.map((r) => [r.nik, r.fullName]));
+    for (const e of inactiveQuery.data?.employees ?? []) if (!map.has(e.nik)) map.set(e.nik, e.fullName);
+    return map;
+  }, [rows, inactiveQuery.data]);
 
   const trendSeries: TrendSeries[] = useMemo(
     () => (trendQuery.data?.niks ?? []).map((nik, i) => ({ key: nik, label: nikToName.get(nik) ?? nik, color: SERIES_COLORS[i % SERIES_COLORS.length] })),
@@ -432,11 +487,17 @@ export default function ProduktivitasMemberDashboardPage() {
   });
 
   const detailQuery = useQuery({
-    queryKey: ["produktivitas-member-detail", drillDownNik, from, to],
-    queryFn: () =>
-      api
-        .get<{ success: boolean; data: { rows: DetailRow[] } }>(`/dashboard/produktivitas-member/${drillDownNik}/detail?from=${from}&to=${to}`)
-        .then((r) => r.data),
+    queryKey: ["produktivitas-member-detail", drillDownNik, from, to, drillDownAllTime],
+    queryFn: () => {
+      // `from` SENGAJA tidak dikirim sama sekali kalau `drillDownAllTime` --
+      // resolveRange di backend otomatis mundur ke epoch (1970) begitu `from`
+      // tidak diisi tapi `to` diisi, SAMA PERSIS efeknya dgn "seluruh riwayat
+      // sampai hari ini" tanpa perlu endpoint/param baru.
+      const qs = drillDownAllTime ? `to=${todayStr()}` : `from=${from}&to=${to}`;
+      return api
+        .get<{ success: boolean; data: { rows: DetailRow[] } }>(`/dashboard/produktivitas-member/${drillDownNik}/detail?${qs}`)
+        .then((r) => r.data);
+    },
     enabled: !!drillDownNik,
   });
 
@@ -460,7 +521,10 @@ export default function ProduktivitasMemberDashboardPage() {
           // member ini TIDAK masuk Top 5 Tertinggi di tahap manapun, tidak ada
           // badge sama sekali (nama polos).
           <span
-            onClick={() => setDrillDownNik(r.nik)}
+            onClick={() => {
+              setDrillDownAllTime(false);
+              setDrillDownNik(r.nik);
+            }}
             title="Klik utk lihat riwayat produktivitas member ini"
             className="inline-flex flex-wrap cursor-pointer items-center gap-1.5"
           >
@@ -646,6 +710,61 @@ export default function ProduktivitasMemberDashboardPage() {
         </div>
       </div>
 
+      {isFullAccess && (
+        <div className="panel">
+          <div className="panel-header">
+            🕵️ Member Departemen "Production" Tanpa Aktivitas{inactiveQuery.data ? ` (${inactiveQuery.data.count})` : ""}
+          </div>
+          <div className="panel-body">
+            <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
+              Membandingkan SEMUA karyawan Departemen "Production" di Master Data &gt; Data Karyawan dengan yang tercatat
+              aktif di tabel "Tabel List Output Member" di atas, pada rentang tanggal & filter yang sama (Dari/Sampai
+              Tanggal, Tahap/Line Produksi, Plant) -- SELALU Departemen "Production" di sini, tidak ikut filter Departemen
+              bebas di atas. Daftar di bawah = karyawan yang TIDAK tercatat sama sekali (bukan "0 Output", tapi memang
+              tidak ada baris proses apa pun) pada rentang & filter ini.
+            </p>
+            {inactiveQuery.isLoading ? (
+              <p>Memuat...</p>
+            ) : (
+              <DataTable
+                rowKey={(r: InactiveMember) => r.nik}
+                exportFileName="produktivitas-member-tanpa-aktivitas"
+                storageKey="produktivitas-member-inactive"
+                rows={inactiveQuery.data?.employees ?? []}
+                freezeFirstColumn
+                columns={[
+                  {
+                    key: "fullName",
+                    label: "Nama",
+                    // Klik nama -> popup "Riwayat Produktivitas" SAMA PERSIS spt di
+                    // "Tabel List Output Member" (2026-12-06, instruksi eksplisit
+                    // user) -- `drillDownAllTime=true` krn member di tabel ini
+                    // MEMANG tidak py aktivitas pada rentang yg difilter (itu
+                    // sebabnya dia muncul di sini), jadi tampilkan SELURUH riwayat
+                    // dia, bukan dibatasi rentang yg pasti kosong.
+                    render: (r) => (
+                      <span
+                        onClick={() => {
+                          setDrillDownAllTime(true);
+                          setDrillDownNik(r.nik);
+                        }}
+                        title="Klik utk lihat seluruh riwayat produktivitas member ini"
+                        style={{ cursor: "pointer", textDecoration: "underline" }}
+                      >
+                        {r.fullName}
+                      </span>
+                    ),
+                    csvValue: (r) => r.fullName,
+                  },
+                  { key: "nik", label: "NIK", render: (r) => r.nik, csvValue: (r) => r.nik },
+                  { key: "jobPosition", label: "Jabatan", render: (r) => r.jobPosition ?? "-", csvValue: (r) => r.jobPosition ?? "" },
+                ]}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="panel">
         <div className="panel-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
           <span>🏆 Top 5 per Tahap</span>
@@ -801,6 +920,12 @@ export default function ProduktivitasMemberDashboardPage() {
               </div>
             )}
           </div>
+          {drillDownAllTime && (
+            <p style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: 0, marginBottom: 10 }}>
+              Menampilkan SELURUH riwayat member ini sampai hari ini (tidak dibatasi "Dari Tanggal" yang difilter di atas)
+              -- member ini memang tidak tercatat aktif pada rentang & filter yang dipilih.
+            </p>
+          )}
           {detailQuery.isLoading ? (
             <p>Memuat...</p>
           ) : (

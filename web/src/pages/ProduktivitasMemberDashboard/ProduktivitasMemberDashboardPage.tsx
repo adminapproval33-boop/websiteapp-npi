@@ -165,6 +165,7 @@ function StageRankingCard({
   rangeDays,
   onSelectMember,
   showMedal,
+  metricLabel,
 }: {
   stage: StageTopResult;
   members: StageTopMember[];
@@ -175,6 +176,9 @@ function StageRankingCard({
    * di "Top 5 Terendah", krn medali semestinya penghargaan). Mode Terendah
    * tetap pakai badge nomor polos spt sebelumnya (TIDAK dihapus). */
   showMedal: boolean;
+  /** "Output" atau "Order" -- ikut filter metric global halaman (2026-12-06,
+   * instruksi eksplisit user), cuma dipakai utk teks tooltip/label di sini. */
+  metricLabel: string;
 }) {
   // Math.max(1, ...) (BUKAN `members[0]?.output`) -- harus tetap benar baik
   // utk `top` (descending, terbesar di posisi 0) MAUPUN `bottom` (ascending,
@@ -190,7 +194,7 @@ function StageRankingCard({
       </div>
       <p
         className="mb-3 ml-10 mt-0 text-[0.72rem] text-slate-400"
-        title={`Total Output tahap ini (semua member, bukan cuma yg ditampilkan di sini) dibagi ${rangeDays} hari -- jumlah hari pada rentang tanggal yang dipilih (Dari Tanggal s/d Sampai Tanggal), BUKAN per 1 hari kalender yang berdiri sendiri. Angka ini terpisah dari bar di bawah (bar = Total selama rentang).`}
+        title={`Total ${metricLabel} tahap ini (semua member, bukan cuma yg ditampilkan di sini) dibagi ${rangeDays} hari -- jumlah hari pada rentang tanggal yang dipilih (Dari Tanggal s/d Sampai Tanggal), BUKAN per 1 hari kalender yang berdiri sendiri. Angka ini terpisah dari bar di bawah (bar = Total selama rentang).`}
       >
         Rata-rata {stage.avgPerDay.toLocaleString("id-ID")} (per {rangeDays} hari)
       </p>
@@ -206,7 +210,7 @@ function StageRankingCard({
                 key={m.nik}
                 type="button"
                 onClick={() => onSelectMember(m.nik)}
-                title={`Klik utk lihat Output ${m.fullName} di setiap tahap`}
+                title={`Klik utk lihat ${metricLabel} ${m.fullName} di setiap tahap`}
                 className="flex items-center gap-2.5 rounded-lg p-1 text-left transition hover:bg-slate-50"
               >
                 <div className="relative h-9 w-9 shrink-0">
@@ -282,6 +286,12 @@ export default function ProduktivitasMemberDashboardPage() {
   // instruksi eksplisit user: gabung jadi 1 panel + tombol, BUKAN 2 panel
   // terpisah yg selalu tampil bareng spt sebelumnya).
   const [stageRankMode, setStageRankMode] = useState<"top" | "bottom">("top");
+  // Filter "berdasarkan Output KG/Ltr atau per Order" (2026-12-06, instruksi
+  // eksplisit user: berlaku ke SEMUA panel di halaman ini -- urutan default
+  // tabel, ranking Top 5 per Tahap, popup Output/Order per Tahap, & Grafik
+  // Tren) -- dikirim ke backend sbg query param `metric`.
+  const [metric, setMetric] = useState<"output" | "order">("output");
+  const metricLabel = metric === "output" ? "Output KG/Ltr" : "Order";
 
   const params = useMemo(() => {
     const p = new URLSearchParams();
@@ -301,10 +311,14 @@ export default function ProduktivitasMemberDashboardPage() {
   const rows = listQuery.data?.rows ?? [];
   const isSelfOnly = listQuery.data?.isSelfOnly ?? !isFullAccess;
 
-  // Urutan tabel SELALU Output KG/Ltr tertinggi dulu -- menu "Urutkan
-  // berdasarkan" dihapus (2026-12-03, instruksi eksplisit user), jadi tidak
-  // ada lagi kontrol manual di UI utk ganti kolom/arah urutan.
-  const sortedRows = useMemo(() => [...rows].sort((a, b) => b.outputActual - a.outputActual), [rows]);
+  // Urutan tabel ikut filter "berdasarkan Output KG/Ltr atau per Order"
+  // (2026-12-06, instruksi eksplisit user) -- menu "Urutkan berdasarkan"
+  // manual sendiri sudah dihapus (2026-12-03), jadi urutannya sepenuhnya
+  // mengikuti metric global halaman ini.
+  const sortedRows = useMemo(
+    () => [...rows].sort((a, b) => (metric === "order" ? b.orderCount - a.orderCount : b.outputActual - a.outputActual)),
+    [rows, metric]
+  );
 
   const summary = useMemo(() => {
     if (rows.length === 0) return null;
@@ -325,9 +339,10 @@ export default function ProduktivitasMemberDashboardPage() {
   const trendParams = useMemo(() => {
     const p = new URLSearchParams(params);
     p.set("granularity", "day");
+    p.set("metric", metric);
     if (trendNiks.length) p.set("niks", trendNiks.join(","));
     return p;
-  }, [params, trendNiks]);
+  }, [params, trendNiks, metric]);
 
   const trendQuery = useQuery({
     queryKey: ["produktivitas-member-trend", trendParams.toString()],
@@ -362,10 +377,11 @@ export default function ProduktivitasMemberDashboardPage() {
     const p = new URLSearchParams();
     p.set("from", from);
     p.set("to", to);
+    p.set("metric", metric);
     if (departemen) p.set("departemen", departemen);
     if (plant) p.set("plant", plant);
     return p;
-  }, [from, to, departemen, plant]);
+  }, [from, to, departemen, plant, metric]);
 
   const topByStageQuery = useQuery({
     queryKey: ["produktivitas-member-top-by-stage", topByStageParams.toString()],
@@ -403,11 +419,13 @@ export default function ProduktivitasMemberDashboardPage() {
   // `buildMemberStageBreakdown`: tidak relevan utk data 1 orang yg sudah
   // diketahui).
   const stageBreakdownQuery = useQuery({
-    queryKey: ["produktivitas-member-stage-breakdown", stageBreakdownNik, from, to, plant],
+    queryKey: ["produktivitas-member-stage-breakdown", stageBreakdownNik, from, to, plant, metric],
     queryFn: () =>
       api
         .get<{ success: boolean; data: { fullName: string; stages: MemberStageOutput[] } }>(
-          `/dashboard/produktivitas-member/${stageBreakdownNik}/by-stage?from=${from}&to=${to}${plant ? `&plant=${encodeURIComponent(plant)}` : ""}`
+          `/dashboard/produktivitas-member/${stageBreakdownNik}/by-stage?from=${from}&to=${to}&metric=${metric}${
+            plant ? `&plant=${encodeURIComponent(plant)}` : ""
+          }`
         )
         .then((r) => r.data),
     enabled: !!stageBreakdownNik,
@@ -467,32 +485,40 @@ export default function ProduktivitasMemberDashboardPage() {
       csvValue: (r) => r.fullName,
     },
     { key: "nik", label: "NIK", render: (r) => r.nik, csvValue: (r) => r.nik },
-    {
-      key: "outputActual",
-      label: "Output KG/Ltr",
-      headerTooltip:
-        "Qty aktual yang tercatat di tahap Milling (qtyAct) dan Packing (qty/pcs per member). Khusus Colour Matching, " +
-        "diambil dari kolom Order Qty (tahap ini tidak punya kolom qty aktual sendiri, jadi Order Qty dipakai apa adanya, " +
-        "dibagi rata sejumlah member). Khusus Premix & Aftermix, diambil dari kolom Qty/Man (Liter) -- kolom ini SUDAH " +
-        "berarti qty per orang (mis. Order dikerjakan 3 orang, Qty/Man 66,67 kg = masing-masing dapat 66,67 kg, tidak " +
-        "dibagi lagi). Bongkaran tidak punya qty aktual yang terpisah dari rencana sama sekali -- \"Finish\" di tahap itu " +
-        "cuma berarti prosesnya selesai, bukan berarti qty tertentu tercapai -- jadi tidak ikut dijumlah di sini.",
-      render: (r) => r.outputActual.toLocaleString("id-ID"),
-      csvValue: (r) => r.outputActual,
-    },
-    {
-      key: "orderCount",
-      label: "Order",
-      headerTooltip:
-        "Jumlah Order yang diproses member ini, dihitung lintas SEMUA tahap (Premix, Milling, Aftermix, Colour Matching, " +
-        "Bongkaran, Packing) dalam rentang tanggal yang dipilih -- kolom Finish harus terisi. Order yang dikerjakan " +
-        "RAME-RAME dibagi rata jumlah member yang mengerjakan (mis. 1 Order dikerjakan 4 orang = masing-masing dapat " +
-        "0,25), jadi angkanya bisa pecahan. 1 Order yang disentuh di beberapa tahap/baris (mis. Milling lalu Packing) " +
-        "menyumbang fraksinya sendiri-sendiri di tiap tahap, dijumlah -- bisa lebih dari 1 kalau Order yang sama " +
-        "dikerjakan di banyak tahap.",
-      render: (r) => r.orderCount.toLocaleString("id-ID", { maximumFractionDigits: 2 }),
-      csvValue: (r) => r.orderCount,
-    },
+    // Kolom "Output KG/Ltr" & "Order" SALING TUKAR sesuai filter "Tampilkan
+    // Berdasarkan" (2026-12-06, instruksi eksplisit user) -- cuma SATU yg
+    // tampil di tabel ini kapan pun, BUKAN berdua sekaligus spt sebelumnya.
+    ...(metric === "output"
+      ? [
+          {
+            key: "outputActual",
+            label: "Output KG/Ltr",
+            headerTooltip:
+              "Qty aktual yang tercatat di tahap Milling (qtyAct) dan Packing (qty/pcs per member). Khusus Colour Matching, " +
+              "diambil dari kolom Order Qty (tahap ini tidak punya kolom qty aktual sendiri, jadi Order Qty dipakai apa adanya, " +
+              "dibagi rata sejumlah member). Khusus Premix & Aftermix, diambil dari kolom Qty/Man (Liter) -- kolom ini SUDAH " +
+              "berarti qty per orang (mis. Order dikerjakan 3 orang, Qty/Man 66,67 kg = masing-masing dapat 66,67 kg, tidak " +
+              "dibagi lagi). Bongkaran tidak punya qty aktual yang terpisah dari rencana sama sekali -- \"Finish\" di tahap itu " +
+              "cuma berarti prosesnya selesai, bukan berarti qty tertentu tercapai -- jadi tidak ikut dijumlah di sini.",
+            render: (r: MemberKpiRow) => r.outputActual.toLocaleString("id-ID"),
+            csvValue: (r: MemberKpiRow) => r.outputActual,
+          },
+        ]
+      : [
+          {
+            key: "orderCount",
+            label: "Order",
+            headerTooltip:
+              "Jumlah Order yang diproses member ini, dihitung lintas SEMUA tahap (Premix, Milling, Aftermix, Colour Matching, " +
+              "Bongkaran, Packing) dalam rentang tanggal yang dipilih -- kolom Finish harus terisi. Order yang dikerjakan " +
+              "RAME-RAME dibagi rata jumlah member yang mengerjakan (mis. 1 Order dikerjakan 4 orang = masing-masing dapat " +
+              "0,25), jadi angkanya bisa pecahan. 1 Order yang disentuh di beberapa tahap/baris (mis. Milling lalu Packing) " +
+              "menyumbang fraksinya sendiri-sendiri di tiap tahap, dijumlah -- bisa lebih dari 1 kalau Order yang sama " +
+              "dikerjakan di banyak tahap.",
+            render: (r: MemberKpiRow) => r.orderCount.toLocaleString("id-ID", { maximumFractionDigits: 2 }),
+            csvValue: (r: MemberKpiRow) => r.orderCount,
+          },
+        ]),
     {
       key: "stagesTouched",
       label: "Tahap Disentuh",
@@ -534,6 +560,13 @@ export default function ProduktivitasMemberDashboardPage() {
                 ))}
               </select>
             </div>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label>Tampilkan Berdasarkan</label>
+              <select value={metric} onChange={(e) => setMetric(e.target.value as "output" | "order")}>
+                <option value="output">Output KG/Ltr</option>
+                <option value="order">Order</option>
+              </select>
+            </div>
             {isFullAccess && (
               <>
                 <div className="field" style={{ marginBottom: 0 }}>
@@ -553,25 +586,41 @@ export default function ProduktivitasMemberDashboardPage() {
           <p style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: 10, marginBottom: 0 }}>
             Catatan: tidak ada field <strong>Shift</strong> di database saat ini, jadi filter Shift belum bisa ditampilkan. Filter
             "Line Produksi" di atas memakai Tahap Proses (Premix/Milling/dst) sebagai proxy, bukan entitas Line Produksi resmi
-            yang terpisah.
+            yang terpisah. Filter <strong>"Tampilkan Berdasarkan"</strong> mengubah dasar perhitungan di SELURUH halaman ini
+            (urutan Tabel List Output Member, ranking Top 5 per Tahap, popup Output/Order per Tahap, & Grafik Tren) antara
+            Output KG/Ltr atau Order.
           </p>
         </div>
       </div>
 
-      {summary && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12 }}>
-          <KpiCard
-            label={`Total Output KG/Ltr${isSelfOnly ? "" : ` (${summary.memberCount} member)`}`}
-            value={summary.totalOutputActual.toLocaleString("id-ID")}
-            icon="📦"
-          />
-          <KpiCard
-            label="Total Order"
-            value={summary.totalOrderCount.toLocaleString("id-ID", { maximumFractionDigits: 2 })}
-            icon="🧾"
-          />
-        </div>
-      )}
+      {summary &&
+        (() => {
+          const outputCard = (
+            <KpiCard
+              key="output"
+              label={`Total Output KG/Ltr${isSelfOnly ? "" : ` (${summary.memberCount} member)`}`}
+              value={summary.totalOutputActual.toLocaleString("id-ID")}
+              icon="📦"
+            />
+          );
+          const orderCard = (
+            <KpiCard
+              key="order"
+              label="Total Order"
+              value={summary.totalOrderCount.toLocaleString("id-ID", { maximumFractionDigits: 2 })}
+              icon="🧾"
+            />
+          );
+          // Kartu metric yg lagi AKTIF ("Tampilkan Berdasarkan") tampil duluan
+          // (2026-12-06, instruksi eksplisit user: filter ini berlaku ke
+          // SELURUH halaman) -- kedua kartu tetap sama2 ada, cuma urutannya
+          // yg ikut berganti.
+          return (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12 }}>
+              {metric === "order" ? [orderCard, outputCard] : [outputCard, orderCard]}
+            </div>
+          );
+        })()}
 
       <div className="panel">
         <div className="panel-header">📋 Tabel List Output Member</div>
@@ -613,19 +662,22 @@ export default function ProduktivitasMemberDashboardPage() {
           <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
             {stageRankMode === "top" ? (
               <>
-                5 member dengan Output <strong>tertinggi</strong> di masing-masing tahap, pada rentang tanggal & filter
-                Departemen/Plant yang dipilih di atas (filter "Tahap/Line Produksi" tidak berlaku di sini -- panel ini
-                memang memecah semua tahap sekaligus).
+                5 member dengan {metricLabel} <strong>tertinggi</strong> di masing-masing tahap, pada rentang tanggal &
+                filter Departemen/Plant yang dipilih di atas (filter "Tahap/Line Produksi" tidak berlaku di sini -- panel
+                ini memang memecah semua tahap sekaligus).
               </>
             ) : (
               <>
-                5 member dengan Output <strong>TERENDAH</strong> di masing-masing tahap -- HANYA di antara member yang
-                memang tersentuh tahap itu (bukan "sama sekali tidak kerja"), pada rentang tanggal & filter yang sama.
+                5 member dengan {metricLabel} <strong>TERENDAH</strong> di masing-masing tahap -- HANYA di antara member
+                yang memang tersentuh tahap itu (bukan "sama sekali tidak kerja"), pada rentang tanggal & filter yang sama.
               </>
             )}{" "}
-            Khusus <strong>Spray Man (Approval)</strong>: dasar hitungnya Order Qty, diatribusikan penuh ke Spray Man-nya
-            (bukan dibagi, krn 1 Order cuma py 1 Spray Man) -- dan TIDAK ikut menambah "Output KG/Ltr"/"Tahap Disentuh" di
-            tabel Ranking di atas (dihitung terpisah).
+            Khusus <strong>Spray Man (Approval)</strong>:{" "}
+            {metric === "output"
+              ? "dasar hitungnya Order Qty, diatribusikan penuh ke Spray Man-nya (bukan dibagi, krn 1 Order cuma py 1 Spray Man)"
+              : "setiap baris dengan Finish App terisi dihitung 1 Order penuh ke Spray Man-nya (tidak perlu dibagi, krn 1 Order cuma py 1 Spray Man)"}{" "}
+            -- dan TIDAK ikut menambah "Output KG/Ltr"/"Order"/"Tahap Disentuh" di tabel List Output Member di atas
+            (dihitung terpisah).
           </p>
           {topByStageQuery.isLoading ? (
             <p>Memuat...</p>
@@ -639,6 +691,7 @@ export default function ProduktivitasMemberDashboardPage() {
                   rangeDays={topByStageQuery.data?.rangeDays ?? 1}
                   onSelectMember={setStageBreakdownNik}
                   showMedal={stageRankMode === "top"}
+                  metricLabel={metricLabel}
                 />
               ))}
             </div>
@@ -647,12 +700,13 @@ export default function ProduktivitasMemberDashboardPage() {
       </div>
 
       <div className="panel">
-        <div className="panel-header">📈 Grafik Tren Output Harian per Member</div>
+        <div className="panel-header">📈 Grafik Tren {metricLabel} Harian per Member</div>
         <div className="panel-body">
           {isFullAccess && (
             <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
               Klik nama member di tabel ranking untuk melihat detail. Grafik di bawah otomatis menampilkan Top 5 member
-              (berdasarkan urutan tabel) kecuali Anda memilih sendiri lewat kolom NIK (pisah koma) di bawah.
+              (berdasarkan urutan tabel, mengikuti filter "Tampilkan Berdasarkan") kecuali Anda memilih sendiri lewat
+              kolom NIK (pisah koma) di bawah.
             </p>
           )}
           {isFullAccess && (
@@ -672,9 +726,9 @@ export default function ProduktivitasMemberDashboardPage() {
           {trendQuery.isLoading ? (
             <p>Memuat...</p>
           ) : trendPoints.length === 0 ? (
-            <p style={{ color: "var(--text-muted)" }}>Tidak ada data output (Milling/Packing) pada rentang & filter ini.</p>
+            <p style={{ color: "var(--text-muted)" }}>Tidak ada data {metricLabel.toLowerCase()} pada rentang & filter ini.</p>
           ) : (
-            <TrendLineChart points={trendPoints} series={trendSeries} yAxisLabel="Output Aktual" granularity="day" />
+            <TrendLineChart points={trendPoints} series={trendSeries} yAxisLabel={metricLabel} granularity="day" />
           )}
         </div>
       </div>
@@ -698,7 +752,7 @@ export default function ProduktivitasMemberDashboardPage() {
 
       {stageBreakdownNik && (
         <Modal
-          title={`Output per Tahap — ${stageBreakdownQuery.data?.fullName ?? stageBreakdownNik}`}
+          title={`${metricLabel} per Tahap — ${stageBreakdownQuery.data?.fullName ?? stageBreakdownNik}`}
           onClose={() => setStageBreakdownNik(null)}
           width={560}
         >
@@ -707,9 +761,10 @@ export default function ProduktivitasMemberDashboardPage() {
           ) : (
             <>
               <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
-                Output member ini di setiap tahap yang pernah dia lakukan, pada rentang tanggal & filter Plant yang sama
-                dengan panel Top 5 per Tahap. "Spray Man (Approval)" dasar hitungnya Order Qty (lihat catatan di panel Top 5
-                per Tahap).
+                {metricLabel} member ini di setiap tahap yang pernah dia lakukan, pada rentang tanggal & filter Plant yang
+                sama dengan panel Top 5 per Tahap (ikut filter "Tampilkan Berdasarkan"). "Spray Man (Approval)" dasar
+                hitungnya {metric === "output" ? "Order Qty" : "jumlah baris Finish App terisi"} (lihat catatan di panel
+                Top 5 per Tahap).
               </p>
               <MemberStageBarChart stages={stageBreakdownQuery.data?.stages ?? []} />
             </>
@@ -720,10 +775,12 @@ export default function ProduktivitasMemberDashboardPage() {
       {drillDownNik && (
         <Modal title={`Riwayat Produktivitas — ${nikToName.get(drillDownNik) ?? drillDownNik}`} onClose={() => setDrillDownNik(null)} width={960}>
           <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <div className="mb-1.5 text-[0.8rem] font-bold text-slate-700">🏆 Status Top 5 Tertinggi per Tahap</div>
+            <div className="mb-1.5 text-[0.8rem] font-bold text-slate-700">
+              🏆 Status Top 5 Tertinggi per Tahap <span className="font-normal text-slate-400">(berdasarkan {metricLabel})</span>
+            </div>
             {drillDownTopStatus.length === 0 ? (
               <p className="m-0 text-[0.78rem] text-slate-500">
-                Member ini TIDAK masuk Top 5 Tertinggi di tahap manapun pada rentang & filter saat ini.
+                Member ini TIDAK masuk Top 5 Tertinggi ({metricLabel}) di tahap manapun pada rentang & filter saat ini.
               </p>
             ) : (
               <div className="flex flex-wrap gap-2">

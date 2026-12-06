@@ -175,6 +175,25 @@ function memberTargetQty(t: StageTouch, headcount: number): number {
   return t.targetQty / headcount;
 }
 
+/** Filter "berdasarkan Output KG/Ltr atau per Order" di Dashboard
+ * Produktivitas Member (2026-12-06, instruksi eksplisit user: berlaku ke
+ * SEMUA panel di halaman ini -- tabel Ranking, Top 5 per Tahap, popup Output
+ * per Tahap, & Grafik Tren). */
+type Metric = "output" | "order";
+
+function parseMetric(raw: unknown): Metric {
+  return raw === "order" ? "order" : "output";
+}
+
+/** Kontribusi 1 touch utk member `m`, sesuai metric yg dipilih -- "output"
+ * pakai `memberOutputQty` (formula per tahap spt biasa), "order" SELALU
+ * `1 / headcount` (SAMA PERSIS formula kolom "Order" di tabel Ranking utama,
+ * lihat `a.orderCount += 1 / headcount` di `buildMemberKpiRows`). */
+function memberMetricQty(metric: Metric, t: StageTouch, m: ParsedMember, headcount: number): number {
+  if (metric === "order") return 1 / headcount;
+  return memberOutputQty(t, m, headcount);
+}
+
 interface StageTouch {
   stage: StageKey;
   order: string;
@@ -650,6 +669,8 @@ produktivitasMemberRouter.get(
       ? (granularityRaw as TrendGranularity)
       : "day";
 
+    const metric = parseMetric(req.query.metric);
+
     let niks = String(req.query.niks ?? "")
       .split(",")
       .map((s) => s.trim())
@@ -658,21 +679,28 @@ produktivitasMemberRouter.get(
       niks = [req.auth!.nik];
     } else if (niks.length === 0) {
       const top = await buildMemberKpiRows({ from, to, departemen: null, plant: null, section: null, nik: null });
-      niks = top.rows.slice(0, 10).map((r) => r.nik);
+      // Top 10 diambil sesuai metric yg aktif (2026-12-06, instruksi eksplisit
+      // user) -- `buildMemberKpiRows` sendiri SELALU sort by outputActual
+      // (dipakai jg di tempat lain), jadi di-sort ULANG di sini kalau metric
+      // = "order", TANPA mengubah urutan default fungsi itu.
+      const sorted =
+        metric === "order" ? [...top.rows].sort((a, b) => b.orderCount - a.orderCount) : top.rows;
+      niks = sorted.slice(0, 10).map((r) => r.nik);
     }
 
     const touches = await fetchStageTouches({ from, to, departemen: null, plant: null, section: null, nik: null });
-    // bucketKey -> nik -> qty aktual
+    // bucketKey -> nik -> nilai metric
     const buckets = new Map<string, Map<string, number>>();
     for (const t of touches) {
-      if (!t.finish || !STAGES_WITH_OUTPUT_QTY.has(t.stage) || t.actualQtyTotal === null) continue;
+      if (!t.finish) continue;
+      if (metric === "output" && (!STAGES_WITH_OUTPUT_QTY.has(t.stage) || t.actualQtyTotal === null)) continue;
       const identified = t.members.filter((m) => m.nik && niks.includes(m.nik));
       if (identified.length === 0) continue;
       const headcount = t.members.filter((m) => m.nik).length || 1;
       const key = trendBucketKey(t.finish, granularity);
       const bucket = buckets.get(key) ?? new Map<string, number>();
       for (const m of identified) {
-        bucket.set(m.nik!, (bucket.get(m.nik!) ?? 0) + memberOutputQty(t, m, headcount));
+        bucket.set(m.nik!, (bucket.get(m.nik!) ?? 0) + memberMetricQty(metric, t, m, headcount));
       }
       buckets.set(key, bucket);
     }
@@ -685,7 +713,7 @@ produktivitasMemberRouter.get(
       return { bucketKey: key, values: perNik };
     });
 
-    res.json({ success: true, data: { from: fromStr, to: toStr, granularity, niks, series } });
+    res.json({ success: true, data: { from: fromStr, to: toStr, granularity, metric, niks, series } });
   })
 );
 
@@ -738,20 +766,27 @@ export interface StageTopResult {
  * Produksi" milik tabel Ranking utama (panel ini justru tujuannya memecah
  * SEMUA tahap sekaligus) -- tapi tetap ikut filter Dari/Sampai Tanggal,
  * Departemen, Plant, & self-scope (`nik`), SAMA PERSIS dgn tabel Ranking. */
-async function buildTopByStage(f: Omit<Filters, "section">): Promise<{ stages: StageTopResult[]; rangeDays: number }> {
+async function buildTopByStage(
+  f: Omit<Filters, "section">,
+  metric: Metric
+): Promise<{ stages: StageTopResult[]; rangeDays: number }> {
   const touches = await fetchStageTouches({ ...f, section: null });
   const perStage = new Map<StageKey, Map<string, number>>();
   for (const stage of STAGES_FOR_TOP_RANKING) perStage.set(stage, new Map());
 
   for (const t of touches) {
-    if (!perStage.has(t.stage) || !STAGES_WITH_OUTPUT_QTY.has(t.stage) || t.actualQtyTotal === null) continue;
+    if (!perStage.has(t.stage)) continue;
+    // "output": butuh qty aktual beneran (SAMA syarat lama). "order": TIDAK
+    // butuh qty, cukup baris-nya Finish (sudah dijamin oleh fetchStageTouches)
+    // -- SAMA PERSIS syarat kolom "Order" di tabel Ranking utama.
+    if (metric === "output" && t.actualQtyTotal === null) continue;
     const identified = t.members.filter((m) => m.nik);
     if (f.nik && !identified.some((m) => m.nik === f.nik)) continue;
     const headcount = identified.length || 1;
     const bucket = perStage.get(t.stage)!;
     for (const m of identified) {
       if (f.nik && m.nik !== f.nik) continue;
-      bucket.set(m.nik!, (bucket.get(m.nik!) ?? 0) + memberOutputQty(t, m, headcount));
+      bucket.set(m.nik!, (bucket.get(m.nik!) ?? 0) + memberMetricQty(metric, t, m, headcount));
     }
   }
 
@@ -759,7 +794,9 @@ async function buildTopByStage(f: Omit<Filters, "section">): Promise<{ stages: S
   // kolom Order Qty saja", seluruhnya diatribusikan ke 1 Spray Man (bukan
   // dibagi, krn cuma 1 orang per baris, beda dari tahap lain yg `members`-nya
   // array). "Selesai" = Finish App terisi (satu2nya milestone akhir tahap
-  // ini, analog `finish` di tahap lain).
+  // ini, analog `finish` di tahap lain). Metric "order": tiap baris Finish
+  // App terisi = 1 Order penuh (headcount SELALU 1 di tahap ini, tidak perlu
+  // dibagi -- 2026-12-06 instruksi eksplisit user).
   const approvalRows = await prisma.approvalSchedule.findMany({
     where: {
       finishApp: { not: null, gte: f.from, lte: f.to },
@@ -772,7 +809,7 @@ async function buildTopByStage(f: Omit<Filters, "section">): Promise<{ stages: S
     const nik = r.sprayManNik?.trim();
     if (!nik) continue;
     if (f.nik && nik !== f.nik) continue;
-    const qty = parseQtyNumber(r.orderQty) ?? 0;
+    const qty = metric === "order" ? 1 : parseQtyNumber(r.orderQty) ?? 0;
     approvalBucket.set(nik, (approvalBucket.get(nik) ?? 0) + qty);
   }
 
@@ -852,8 +889,9 @@ produktivitasMemberRouter.get(
       plant: req.query.plant ? String(req.query.plant) : null,
       nik: enforceSelfScope(req, req.query.nik ? String(req.query.nik) : null),
     };
-    const { stages, rangeDays } = await buildTopByStage(filters);
-    res.json({ success: true, data: { from: fromStr, to: toStr, rangeDays, stages } });
+    const metric = parseMetric(req.query.metric);
+    const { stages, rangeDays } = await buildTopByStage(filters, metric);
+    res.json({ success: true, data: { from: fromStr, to: toStr, rangeDays, metric, stages } });
   })
 );
 
@@ -871,18 +909,23 @@ export interface MemberStageOutput {
   output: number;
 }
 
-async function buildMemberStageBreakdown(nik: string, f: { from: Date; to: Date; plant: string | null }): Promise<MemberStageOutput[]> {
+async function buildMemberStageBreakdown(
+  nik: string,
+  f: { from: Date; to: Date; plant: string | null },
+  metric: Metric
+): Promise<MemberStageOutput[]> {
   const touches = await fetchStageTouches({ from: f.from, to: f.to, departemen: null, plant: f.plant, section: null, nik });
   const perStage = new Map<StageKey, number>();
   for (const stage of STAGES_FOR_TOP_RANKING) perStage.set(stage, 0);
 
   for (const t of touches) {
-    if (!perStage.has(t.stage) || !STAGES_WITH_OUTPUT_QTY.has(t.stage) || t.actualQtyTotal === null) continue;
+    if (!perStage.has(t.stage)) continue;
+    if (metric === "output" && t.actualQtyTotal === null) continue;
     const identified = t.members.filter((m) => m.nik);
     const target = identified.find((m) => m.nik === nik);
     if (!target) continue;
     const headcount = identified.length || 1;
-    perStage.set(t.stage, (perStage.get(t.stage) ?? 0) + memberOutputQty(t, target, headcount));
+    perStage.set(t.stage, (perStage.get(t.stage) ?? 0) + memberMetricQty(metric, t, target, headcount));
   }
 
   const approvalRows = await prisma.approvalSchedule.findMany({
@@ -893,7 +936,8 @@ async function buildMemberStageBreakdown(nik: string, f: { from: Date; to: Date;
     },
     select: { orderQty: true },
   });
-  const approvalOutput = approvalRows.reduce((sum, r) => sum + (parseQtyNumber(r.orderQty) ?? 0), 0);
+  const approvalOutput =
+    metric === "order" ? approvalRows.length : approvalRows.reduce((sum, r) => sum + (parseQtyNumber(r.orderQty) ?? 0), 0);
 
   // Urutan tampil SAMA dgn buildTopByStage (lihat komentar `displayOrder` di
   // sana) -- Spray Man (Approval) sebelum Packing.
@@ -918,8 +962,12 @@ produktivitasMemberRouter.get(
     }
     const { from, to, fromStr, toStr } = resolveRange(req);
     const plant = req.query.plant ? String(req.query.plant) : null;
+    const metric = parseMetric(req.query.metric);
     const emp = await prisma.masterEmployee.findUnique({ where: { employeeId: targetNik }, select: { fullName: true } });
-    const stages = await buildMemberStageBreakdown(targetNik, { from, to, plant });
-    res.json({ success: true, data: { from: fromStr, to: toStr, nik: targetNik, fullName: emp?.fullName ?? targetNik, stages } });
+    const stages = await buildMemberStageBreakdown(targetNik, { from, to, plant }, metric);
+    res.json({
+      success: true,
+      data: { from: fromStr, to: toStr, nik: targetNik, fullName: emp?.fullName ?? targetNik, metric, stages },
+    });
   })
 );

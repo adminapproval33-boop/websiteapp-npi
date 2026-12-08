@@ -15,7 +15,6 @@ import CheckResultsPage from "../pages/CheckResults/CheckResultsPage";
 import AdminQcPage from "../pages/AdminQc/AdminQcPage";
 import ApprovalPage from "../pages/Approval/ApprovalPage";
 import ApprovalDashboardPage from "../pages/ApprovalDashboard/ApprovalDashboardPage";
-import ColourMatchingDashboardPage from "../pages/ColourMatchingDashboard/ColourMatchingDashboardPage";
 import ProductionOrderDashboardPage from "../pages/ProductionOrderDashboard/ProductionOrderDashboardPage";
 import TankDashboardPage from "../pages/TankDashboard/TankDashboardPage";
 import ProduktivitasDashboardPage from "../pages/ProduktivitasDashboard/ProduktivitasDashboardPage";
@@ -63,7 +62,6 @@ export const menuTree: MenuNode[] = [
     leaf("Dashboard Produktivitas", "/dashboard/produktivitas", <ProduktivitasDashboardPage />),
     leaf("Dashboard Produktivitas Member", "/dashboard/produktivitas-member", <ProduktivitasMemberDashboardPage />),
     leaf("Production Order Monitoring", "/dashboard/production-order", <ProductionOrderDashboardPage />),
-    leaf("Dashboard Colour Matching", "/dashboard/colour-matching", <ColourMatchingDashboardPage />),
     leaf("Dashboard Quality", "/dashboard/quality-check-review", <QualityCheckReviewPage />),
     leaf("Dashboard Approval", "/dashboard/approval", <ApprovalDashboardPage />),
     leaf("Tank Monitoring", "/dashboard/tank", <TankDashboardPage />),

@@ -2474,6 +2474,16 @@ async function buildProduktivitasData(finishRange: { gte?: Date; lte?: Date }) {
   // UPPERCASE, jadi normalisasi ini aman dipakai bareng utk keduanya.
   const plantKey = (v: string | null | undefined) => (v && v.trim() ? v.trim().toUpperCase() : UNKNOWN_PLANT_LABEL);
 
+  /** Urutan tampil "IU Plant 1" s/d "IU Plant 6" (2026-12-08, instruksi
+   * eksplisit user: tabel "Produktivitas IU Plant/No Order" diurutkan
+   * numerik, bukan by total) -- label lain (anomali hasil ketik bebas spt
+   * "2010"/"-", lihat `plantKey` di atas) ditaruh di BELAKANG 6 plant resmi,
+   * diurutkan alfabet di antara sesama anomali. */
+  function iuPlantSortKey(label: string): number {
+    const m = /^IU PLANT (\d+)$/.exec(label);
+    return m ? Number(m[1]) : Number.POSITIVE_INFINITY;
+  }
+
   interface ProduktivitasRow {
     iuPlant: string;
     premix: number;
@@ -2509,7 +2519,7 @@ async function buildProduktivitasData(finishRange: { gte?: Date; lte?: Date }) {
       packing: round2(r.packing),
     }))
     .map((r) => ({ ...r, totalQty: round2(r.premix + r.milling + r.aftermix + r.colourMatching + r.packing) }))
-    .sort((a, b) => b.totalQty - a.totalQty);
+    .sort((a, b) => iuPlantSortKey(a.iuPlant) - iuPlantSortKey(b.iuPlant) || a.iuPlant.localeCompare(b.iuPlant));
 
   /** "Produktivitas IU Plant/No Order" (2026-08-06, instruksi eksplisit
    * user, tabel KEDUA terpisah dari yg KG/Ltr di atas) -- jumlah No Order yg
@@ -2541,7 +2551,7 @@ async function buildProduktivitasData(finishRange: { gte?: Date; lte?: Date }) {
 
   const productivityOrderCount = Array.from(countByPlant.values())
     .map((r) => ({ ...r, total: r.premix + r.milling + r.aftermix + r.colourMatching + r.packing }))
-    .sort((a, b) => b.total - a.total);
+    .sort((a, b) => iuPlantSortKey(a.iuPlant) - iuPlantSortKey(b.iuPlant) || a.iuPlant.localeCompare(b.iuPlant));
 
   // Label "Tanki Atas"/"Tanki Bawah" (2026-08-02, instruksi eksplisit user):
   // sebelumnya digabung 1 baris per Plant, tapi Tanki Atas & Tanki Bawah itu

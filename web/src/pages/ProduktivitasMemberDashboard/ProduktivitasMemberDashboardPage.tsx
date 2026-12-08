@@ -4,7 +4,6 @@ import { api } from "../../api/client";
 import { useAuth } from "../../auth/AuthContext";
 import DataTable, { DataTableColumn } from "../../components/DataTable";
 import Modal from "../../components/Modal";
-import TrendLineChart, { TrendChartPoint, TrendSeries } from "../ProduktivitasDashboard/TrendLineChart";
 
 /**
  * Dashboard Produktivitas Member (2026-12-01, instruksi eksplisit user) --
@@ -31,6 +30,9 @@ interface MemberKpiRow {
   fullName: string;
   departemen: string | null;
   jobPosition: string | null;
+  isSpv: boolean;
+  isLeader: boolean;
+  isInputBy: boolean;
   outputActual: number;
   outputTarget: number;
   pctAchievement: number | null;
@@ -77,6 +79,8 @@ interface StageTopResult {
   bottom: StageTopMember[];
   totalOutput: number;
   avgPerDay: number;
+  memberCount: number;
+  avgPerMember: number;
 }
 
 interface MemberStageOutput {
@@ -85,11 +89,56 @@ interface MemberStageOutput {
   output: number;
 }
 
+interface MonthlyStageSeries {
+  stage: string;
+  label: string;
+  values: number[];
+}
+
 interface InactiveMember {
   nik: string;
   fullName: string;
   departemen: string | null;
   jobPosition: string | null;
+  isSpv: boolean;
+  isLeader: boolean;
+  isInputBy: boolean;
+}
+
+/** Badge "(S3)"/"(ST1)"/"(Adm)" -- marking member yg PERNAH diinput di
+ * kolom SPV, Leader, atau "Input By" di tahap manapun, kapan pun (2026-12-08,
+ * instruksi eksplisit user) -- dipakai bareng di kolom Member "Tabel List
+ * Output Member" & kolom Nama "Member Tanpa Aktivitas". */
+function SpvLeaderBadges({ isSpv, isLeader, isInputBy }: { isSpv: boolean; isLeader: boolean; isInputBy: boolean }) {
+  if (!isSpv && !isLeader && !isInputBy) return null;
+  return (
+    <>
+      {isSpv && (
+        <span
+          title="Pernah diinput sebagai SPV (di tahap manapun)"
+          className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700"
+        >
+          (S3)
+        </span>
+      )}
+      {isLeader && (
+        <span
+          title="Pernah diinput sebagai Leader (di tahap manapun)"
+          className="rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-700"
+        >
+          (ST1)
+        </span>
+      )}
+      {isInputBy && (
+        <span
+          title='Pernah muncul sebagai "Input By" (yg submit form, di tahap manapun)'
+          className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700"
+        >
+          (Adm)
+        </span>
+      )}
+    </>
+  );
 }
 
 const SECTION_OPTIONS = [
@@ -101,8 +150,6 @@ const SECTION_OPTIONS = [
   { value: "BONGKARAN", label: "Bongkaran" },
   { value: "PACKING", label: "Packing" },
 ];
-
-const SERIES_COLORS = ["#dc2626", "#2563eb", "#16a34a", "#d97706", "#9333ea", "#0891b2", "#be185d", "#4d7c0f", "#7c3aed", "#0d9488"];
 
 function todayStr(): string {
   return new Date().toISOString().slice(0, 10);
@@ -272,6 +319,161 @@ function MemberStageBarChart({ stages }: { stages: MemberStageOutput[] }) {
   );
 }
 
+/** Grafik batang "Grafik Produktivitas per Tahap" di tab "Ringkasan & Tren"
+ * (2026-12-08, instruksi eksplisit user) -- 2 bar per tahap: Total
+ * {metricLabel} (skala sendiri vs tahap lain) & Rata-rata/Member (= Total ÷
+ * `memberCount`, skala TERPISAH krn satuannya beda, sama prinsip dgn
+ * `avgPerDay` yg juga dipisah dari bar Output di `StageRankingCard`).
+ * Dipisah dari `MemberStageBarChart` (itu 1 bar per tahap utk 1 member
+ * tunggal, ini 2 bar per tahap merangkum SEMUA member). */
+function StageProductivityBarChart({ stages, metricLabel }: { stages: StageTopResult[]; metricLabel: string }) {
+  const maxTotal = Math.max(1, ...stages.map((s) => s.totalOutput));
+  const maxAvg = Math.max(1, ...stages.map((s) => s.avgPerMember));
+  return (
+    <div className="flex flex-col gap-4">
+      {stages.map((s) => {
+        const totalPct = s.totalOutput > 0 ? Math.max(4, Math.round((s.totalOutput / maxTotal) * 100)) : 0;
+        const avgPct = s.avgPerMember > 0 ? Math.max(4, Math.round((s.avgPerMember / maxAvg) * 100)) : 0;
+        return (
+          <div key={s.stage} className="rounded-xl border border-slate-200 bg-white p-3">
+            <div className="mb-2 text-[0.82rem] font-bold text-slate-700">
+              {STAGE_ICON[s.stage] ?? "🏭"} {s.label}{" "}
+              <span className="font-normal text-slate-400">({s.memberCount.toLocaleString("id-ID")} member)</span>
+            </div>
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-3">
+                <span className="w-32 shrink-0 text-[0.72rem] text-slate-500">Total {metricLabel}</span>
+                <div className="h-3 flex-1 overflow-hidden rounded-full bg-slate-100">
+                  <div className="h-full rounded-full bg-gradient-to-r from-rose-400 to-rose-600" style={{ width: `${totalPct}%` }} />
+                </div>
+                <span className="w-24 shrink-0 text-right text-[0.78rem] font-bold text-slate-800">
+                  {s.totalOutput.toLocaleString("id-ID")}
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="w-32 shrink-0 text-[0.72rem] text-slate-500">Rata-rata/Member</span>
+                <div className="h-3 flex-1 overflow-hidden rounded-full bg-slate-100">
+                  <div className="h-full rounded-full bg-gradient-to-r from-sky-400 to-sky-600" style={{ width: `${avgPct}%` }} />
+                </div>
+                <span className="w-24 shrink-0 text-right text-[0.78rem] font-bold text-slate-800">
+                  {s.avgPerMember.toLocaleString("id-ID")}
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+function monthLabel(monthKey: string): string {
+  const m = Number(monthKey.slice(5, 7));
+  return `${MONTH_NAMES[m - 1] ?? monthKey} '${monthKey.slice(2, 4)}`;
+}
+
+/** Palet warna per tahap -- dipakai KHUSUS di `MonthlyStageBarChart`
+ * (2026-12-08, instruksi eksplisit user) -- SAMA PERSIS warna tiap tahap di
+ * kolom "Proses Bar" Production Order Monitoring (`STAGE_COLORS` di
+ * ProductionOrderDashboardPage.tsx), bukan palet bebas, supaya identitas
+ * warna 1 tahap konsisten di seluruh app. `to` sengaja = `from` (solid,
+ * BUKAN gradient 2 warna) krn warna2 ini sudah py identitas tetap (mis.
+ * Premix = cyan, Aftermix = biru) -- gradasi ke warna lain akan mengaburkan
+ * identitas itu. */
+const STAGE_CHART_COLOR: Record<string, { from: string; to: string }> = {
+  PREMIX: { from: "#00FFFF", to: "#00FFFF" },
+  MILLING: { from: "#008080", to: "#008080" },
+  AFTERMIX: { from: "#0000FF", to: "#0000FF" },
+  COLOUR_MATCHING: { from: "#000080", to: "#000080" },
+  APPROVAL: { from: "#808000", to: "#808000" },
+  PACKING: { from: "#00FF00", to: "#00FF00" },
+};
+const DEFAULT_CHART_COLOR = { from: "#38bdf8", to: "#0284c7" };
+
+/** Grafik batang "perbulan selama 1 tahun" per tahap (2026-12-08, instruksi
+ * eksplisit user) -- 1 mini bar-chart per tahap, 12 bar (bulan berjalan +
+ * 11 bulan sebelumnya, FIXED, lihat komentar backend `buildMonthlyByStage`),
+ * skala dihitung SENDIRI per tahap (bukan dibandingkan lintas tahap) krn
+ * magnitude antar tahap bisa jauh beda -- SAMA prinsip skala independen spt
+ * `StageRankingCard`/`MemberStageBarChart`.
+ *
+ * Gaya visual (kartu gelap, gridline + label sumbu-Y, bar gradient warna,
+ * bubble nilai, legend kecil) diadopsi dari dribbble.com/shots/4128976
+ * "Grouped Bar Chart" atas permintaan eksplisit user. SENGAJA TETAP 6 kartu
+ * terpisah (BUKAN digabung jadi 1 chart "grouped" literal dgn 1 skala-Y
+ * bersama) -- dikonfirmasi eksplisit user: digabung akan bikin tahap
+ * bervolume kecil (mis. Spray Man, puluhan ribu) nyaris tak kelihatan di
+ * samping tahap bervolume besar (mis. Aftermix, ratusan ribu). Krn tiap
+ * kartu di sini cuma 1 seri (beda dari referensi yg beneran multi-seri),
+ * legend-nya cuma 1 item (nama metric), bukan daftar beberapa seri. */
+function MonthlyStageBarChart({ months, stage, metricLabel }: { months: string[]; stage: MonthlyStageSeries; metricLabel: string }) {
+  const max = Math.max(1, ...stage.values);
+  const color = STAGE_CHART_COLOR[stage.stage] ?? DEFAULT_CHART_COLOR;
+  const chartHeight = 210;
+  const ticks = [max, max / 2, 0];
+  const fmtTick = (n: number) => n.toLocaleString("id-ID", { maximumFractionDigits: 0 });
+  return (
+    <div className="rounded-2xl p-4" style={{ background: "linear-gradient(180deg, #1c1a3e, #121130)" }}>
+      <div className="mb-1 text-base font-bold text-white">
+        {STAGE_ICON[stage.stage] ?? "🏭"} {stage.label}
+      </div>
+      <div className="mb-4 h-[3px] w-10 rounded-full" style={{ background: `linear-gradient(90deg, ${color.from}, ${color.to})` }} />
+      <div className="flex gap-2">
+        <div className="flex shrink-0 flex-col justify-between text-right text-[9px] font-semibold text-white/40" style={{ height: chartHeight, width: 34 }}>
+          {ticks.map((t, i) => (
+            <span key={i}>{fmtTick(t)}</span>
+          ))}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="relative">
+            <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-col justify-between" style={{ height: chartHeight }}>
+              {ticks.map((_, i) => (
+                <div key={i} className="h-px w-full bg-white/10" />
+              ))}
+            </div>
+            <div className="relative flex items-end gap-1.5" style={{ height: chartHeight }}>
+              {months.map((mk, i) => {
+                const v = stage.values[i] ?? 0;
+                const pct = v > 0 ? Math.max(3, Math.round((v / max) * 100)) : 0;
+                return (
+                  <div
+                    key={mk}
+                    className="flex min-w-0 flex-1 flex-col items-center justify-end gap-1"
+                    style={{ height: "100%" }}
+                    title={`${monthLabel(mk)}: ${v.toLocaleString("id-ID")} ${metricLabel}`}
+                  >
+                    {v > 0 && (
+                      <span className="whitespace-nowrap rounded-full bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-800 shadow">
+                        {v.toLocaleString("id-ID", { maximumFractionDigits: 0 })}
+                      </span>
+                    )}
+                    <div
+                      className="w-full max-w-[22px] rounded-t-md"
+                      style={{ height: `${pct}%`, background: `linear-gradient(180deg, ${color.from}, ${color.to})` }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <div className="mt-1.5 flex gap-1.5">
+            {months.map((mk) => (
+              <span key={mk} className="min-w-0 flex-1 whitespace-nowrap text-center text-[9px] font-semibold text-white/70">
+                {monthLabel(mk)}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="mt-3 flex items-center gap-1.5 text-[10px] text-white/60">
+        <span className="h-2 w-2 rounded-full" style={{ background: color.to }} />
+        {metricLabel}
+      </div>
+    </div>
+  );
+}
+
 export default function ProduktivitasMemberDashboardPage() {
   const { user } = useAuth();
   const isFullAccess = user?.access === "FULL_ACCESS";
@@ -292,7 +494,6 @@ export default function ProduktivitasMemberDashboardPage() {
   // sekali (tampilkan SELURUH riwayat member itu sampai hari ini), supaya
   // "semua data yang pernah dikerjakan" beneran kelihatan.
   const [drillDownAllTime, setDrillDownAllTime] = useState(false);
-  const [selectedTrendNiks, setSelectedTrendNiks] = useState<string[]>([]);
   // Popup "Output per Tahap" per member (2026-12-03, instruksi eksplisit
   // user: klik nama/ikon member di kartu Top 5 per Tahap -> tampilkan bar
   // output member itu di SEMUA tahap yg pernah dia lakukan) -- TERPISAH dari
@@ -309,6 +510,12 @@ export default function ProduktivitasMemberDashboardPage() {
   // Tren) -- dikirim ke backend sbg query param `metric`.
   const [metric, setMetric] = useState<"output" | "order">("output");
   const metricLabel = metric === "output" ? "Output KG/Ltr" : "Order";
+  // Tab baru "Ringkasan & Tren" (2026-12-08, instruksi eksplisit user) --
+  // pisah dari tab tabel/ranking yg sudah ada, SAMA pola toggle button spt
+  // "Top 5 Tertinggi/Terendah" di bawah. Filter Dari/Sampai Tanggal,
+  // Departemen, Plant, Tahap/Line, & "Tampilkan Berdasarkan" di atas tetap
+  // dipakai bareng oleh KEDUA tab (tidak di-reset saat ganti tab).
+  const [activeTab, setActiveTab] = useState<"tabel" | "ringkasan">("ringkasan");
 
   const params = useMemo(() => {
     const p = new URLSearchParams();
@@ -376,31 +583,6 @@ export default function ProduktivitasMemberDashboardPage() {
     };
   }, [rows]);
 
-  const trendNiks = useMemo(() => {
-    if (!isFullAccess) return [];
-    if (selectedTrendNiks.length > 0) return selectedTrendNiks;
-    return sortedRows.slice(0, 5).map((r) => r.nik);
-  }, [isFullAccess, selectedTrendNiks, sortedRows]);
-
-  const trendParams = useMemo(() => {
-    const p = new URLSearchParams(params);
-    p.set("granularity", "day");
-    p.set("metric", metric);
-    if (trendNiks.length) p.set("niks", trendNiks.join(","));
-    return p;
-  }, [params, trendNiks, metric]);
-
-  const trendQuery = useQuery({
-    queryKey: ["produktivitas-member-trend", trendParams.toString()],
-    queryFn: () =>
-      api
-        .get<{ success: boolean; data: { series: { bucketKey: string; values: Record<string, number> }[]; niks: string[] } }>(
-          `/dashboard/produktivitas-member/trend?${trendParams.toString()}`
-        )
-        .then((r) => r.data),
-    enabled: rows.length > 0 || !isFullAccess,
-  });
-
   // Ikut gabungkan nama dari `inactiveQuery` juga (2026-12-06, instruksi
   // eksplisit user: klik nama di panel "Member Tanpa Aktivitas" jg buka popup
   // ini) -- member di panel itu TIDAK ADA di `rows` (itulah sebabnya dia
@@ -411,15 +593,6 @@ export default function ProduktivitasMemberDashboardPage() {
     for (const e of inactiveQuery.data?.employees ?? []) if (!map.has(e.nik)) map.set(e.nik, e.fullName);
     return map;
   }, [rows, inactiveQuery.data]);
-
-  const trendSeries: TrendSeries[] = useMemo(
-    () => (trendQuery.data?.niks ?? []).map((nik, i) => ({ key: nik, label: nikToName.get(nik) ?? nik, color: SERIES_COLORS[i % SERIES_COLORS.length] })),
-    [trendQuery.data, nikToName]
-  );
-  const trendPoints: TrendChartPoint[] = useMemo(
-    () => (trendQuery.data?.series ?? []).map((s) => ({ bucketKey: s.bucketKey, label: s.bucketKey.slice(5), values: s.values })),
-    [trendQuery.data]
-  );
 
   // "Top 5 Tertinggi per Tahap" (2026-12-03, instruksi eksplisit user,
   // menggantikan Heatmap) -- SENGAJA pakai filter sendiri TANPA `section`
@@ -444,6 +617,29 @@ export default function ProduktivitasMemberDashboardPage() {
       api
         .get<{ success: boolean; data: { rangeDays: number; stages: StageTopResult[] } }>(
           `/dashboard/produktivitas-member/top-by-stage?${topByStageParams.toString()}`
+        )
+        .then((r) => r.data),
+  });
+
+  // "Grafik Produktivitas per Tahap" perbulan selama 1 tahun (2026-12-08,
+  // instruksi eksplisit user) -- SENGAJA tidak ikut param `from`/`to` (beda
+  // dari `topByStageParams` di atas) krn backend `buildMonthlyByStage` sudah
+  // FIXED 12 bulan terakhir sendiri (lihat komentar di sana) -- tetap ikut
+  // Departemen/Plant/metric & self-scope, SAMA spt panel Top 5 per Tahap.
+  const monthlyByStageParams = useMemo(() => {
+    const p = new URLSearchParams();
+    p.set("metric", metric);
+    if (departemen) p.set("departemen", departemen);
+    if (plant) p.set("plant", plant);
+    return p;
+  }, [departemen, plant, metric]);
+
+  const monthlyByStageQuery = useQuery({
+    queryKey: ["produktivitas-member-monthly-by-stage", monthlyByStageParams.toString()],
+    queryFn: () =>
+      api
+        .get<{ success: boolean; data: { months: string[]; stages: MonthlyStageSeries[] } }>(
+          `/dashboard/produktivitas-member/monthly-by-stage?${monthlyByStageParams.toString()}`
         )
         .then((r) => r.data),
   });
@@ -529,6 +725,7 @@ export default function ProduktivitasMemberDashboardPage() {
             className="inline-flex flex-wrap cursor-pointer items-center gap-1.5"
           >
             <span style={{ textDecoration: "underline" }}>{r.fullName}</span>
+            <SpvLeaderBadges isSpv={r.isSpv} isLeader={r.isLeader} isInputBy={r.isInputBy} />
             {hits.map((hit) => {
               const rank = RANK_STYLE[hit.rank] ?? RANK_STYLE[RANK_STYLE.length - 1];
               return (
@@ -657,7 +854,16 @@ export default function ProduktivitasMemberDashboardPage() {
         </div>
       </div>
 
-      {summary &&
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button type="button" className={`btn ${activeTab === "ringkasan" ? "" : "btn-outline"}`} onClick={() => setActiveTab("ringkasan")}>
+          📊 Ringkasan & Tren
+        </button>
+        <button type="button" className={`btn ${activeTab === "tabel" ? "" : "btn-outline"}`} onClick={() => setActiveTab("tabel")}>
+          📋 Tabel All Member & Ranking
+        </button>
+      </div>
+
+      {activeTab === "ringkasan" && summary &&
         (() => {
           const outputCard = (
             <KpiCard
@@ -686,8 +892,10 @@ export default function ProduktivitasMemberDashboardPage() {
           );
         })()}
 
+      {activeTab === "tabel" && (
+      <>
       <div className="panel">
-        <div className="panel-header">📋 Tabel List Output Member</div>
+        <div className="panel-header">📋 Tabel List Output Member{listQuery.data ? ` (${rows.length})` : ""}</div>
         <div className="panel-body">
           {listQuery.isLoading ? (
             <p>Memuat...</p>
@@ -749,9 +957,10 @@ export default function ProduktivitasMemberDashboardPage() {
                           setDrillDownNik(r.nik);
                         }}
                         title="Klik utk lihat seluruh riwayat produktivitas member ini"
-                        style={{ cursor: "pointer", textDecoration: "underline" }}
+                        className="inline-flex flex-wrap cursor-pointer items-center gap-1.5"
                       >
-                        {r.fullName}
+                        <span style={{ textDecoration: "underline" }}>{r.fullName}</span>
+                        <SpvLeaderBadges isSpv={r.isSpv} isLeader={r.isLeader} isInputBy={r.isInputBy} />
                       </span>
                     ),
                     csvValue: (r) => r.fullName,
@@ -764,6 +973,31 @@ export default function ProduktivitasMemberDashboardPage() {
           </div>
         </div>
       )}
+
+      </>
+      )}
+
+      {activeTab === "ringkasan" && (
+      <>
+      <div className="panel">
+        <div className="panel-header">📅 Tren {metricLabel} Bulanan (12 Bulan Terakhir)</div>
+        <div className="panel-body">
+          <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
+            Total {metricLabel} per bulan di masing-masing tahap, 12 bulan terakhir TERMASUK bulan berjalan -- jendela waktu
+            ini TETAP (tidak ikut filter Dari/Sampai Tanggal di atas), tapi tetap ikut filter Departemen/Plant & "Tampilkan
+            Berdasarkan". Skala bar dihitung sendiri-sendiri per tahap (bukan dibandingkan lintas tahap).
+          </p>
+          {monthlyByStageQuery.isLoading ? (
+            <p>Memuat...</p>
+          ) : (
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+              {(monthlyByStageQuery.data?.stages ?? []).map((s) => (
+                <MonthlyStageBarChart key={s.stage} months={monthlyByStageQuery.data?.months ?? []} stage={s} metricLabel={metricLabel} />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
 
       <div className="panel">
         <div className="panel-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
@@ -819,38 +1053,24 @@ export default function ProduktivitasMemberDashboardPage() {
       </div>
 
       <div className="panel">
-        <div className="panel-header">📈 Grafik Tren {metricLabel} Harian per Member</div>
+        <div className="panel-header">📊 Grafik Produktivitas per Tahap</div>
         <div className="panel-body">
-          {isFullAccess && (
-            <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
-              Klik nama member di tabel ranking untuk melihat detail. Grafik di bawah otomatis menampilkan Top 5 member
-              (berdasarkan urutan tabel, mengikuti filter "Tampilkan Berdasarkan") kecuali Anda memilih sendiri lewat
-              kolom NIK (pisah koma) di bawah.
-            </p>
-          )}
-          {isFullAccess && (
-            <input
-              style={{ marginBottom: 10, maxWidth: 420 }}
-              placeholder="NIK dipisah koma, mis. 008559,019375 (kosongkan utk otomatis Top 5)"
-              onBlur={(e) =>
-                setSelectedTrendNiks(
-                  e.target.value
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter(Boolean)
-                )
-              }
-            />
-          )}
-          {trendQuery.isLoading ? (
+          <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
+            Total {metricLabel} & Rata-rata/Member di masing-masing tahap, pada rentang tanggal & filter Departemen/Plant
+            yang dipilih di atas (filter "Tahap/Line Produksi" tidak berlaku di sini, SAMA seperti panel "Top 5 per Tahap" --
+            panel ini memang memecah semua tahap sekaligus). "Rata-rata/Member" = Total {metricLabel} tahap ini ÷ jumlah
+            member yang tersentuh tahap itu -- skalanya dihitung TERPISAH dari bar Total (satuannya beda, supaya tidak
+            menyesatkan).
+          </p>
+          {topByStageQuery.isLoading ? (
             <p>Memuat...</p>
-          ) : trendPoints.length === 0 ? (
-            <p style={{ color: "var(--text-muted)" }}>Tidak ada data {metricLabel.toLowerCase()} pada rentang & filter ini.</p>
           ) : (
-            <TrendLineChart points={trendPoints} series={trendSeries} yAxisLabel={metricLabel} granularity="day" />
+            <StageProductivityBarChart stages={topByStageQuery.data?.stages ?? []} metricLabel={metricLabel} />
           )}
         </div>
       </div>
+      </>
+      )}
 
       <div className="panel">
         <div className="panel-body">

@@ -455,11 +455,88 @@ function isOnTime(t: StageTouch): boolean | null {
   return finishDateOnly.getTime() <= planDateOnly.getTime();
 }
 
+/** NIK yg PERNAH diinput di kolom SPV, Leader, atau "Input By", lintas SEMUA
+ * tahap produksi yg dicakup dashboard ini (2026-12-08, instruksi eksplisit
+ * user: marking "(S3)" utk SPV, "(ST1)" utk Leader, "(Adm)" utk Input By --
+ * di tabel "Tabel List Output Member" & "Member Tanpa Aktivitas") -- SENGAJA
+ * all-time (TIDAK ikut filter Dari/Sampai Tanggal manapun di halaman ini),
+ * krn ini pertanyaan "pernah jadi SPV/Leader/Input By", bukan "PADA rentang
+ * ini". Field SPV namanya beda2 per tabel (`spvProduksiNik` di
+ * ProductionOrderManualInput/MillingLog/PremixAftermixLog, `spvNik` di
+ * ColourMatchingLog/BongkaranLog/PackingLog) -- ColourMatchingLog malah py
+ * DUA kolom SPV (`spvNik` & `spvColourMatchingNik`), keduanya dihitung sbg
+ * SPV. `leaderNik` namanya konsisten di semua tabel. `inputBy` SELALU diisi
+ * `req.auth.nik` user yg submit (lihat tiap route `inputBy: req.auth!.nik`),
+ * jadi TIDAK ada filter `not: null` sama sekali -- fetch SEMUA baris, bukan
+ * cuma yg py SPV/Leader (beda dari sebelum ini ditambahkan, krn baris tanpa
+ * SPV/Leader tetap SELALU py Input By). */
+async function fetchSpvLeaderInputByNiks(): Promise<{ spv: Set<string>; leader: Set<string>; inputBy: Set<string> }> {
+  const spv = new Set<string>();
+  const leader = new Set<string>();
+  const inputBy = new Set<string>();
+  const add = (set: Set<string>, v: string | null | undefined) => {
+    const t = v?.trim();
+    if (t) set.add(t);
+  };
+
+  const [prod, milling, premixAftermix, colour, bongkaran, packing] = await Promise.all([
+    prisma.productionOrderManualInput.findMany({ select: { spvProduksiNik: true, leaderNik: true, inputBy: true } }),
+    prisma.millingLog.findMany({ select: { spvProduksiNik: true, leaderNik: true, inputBy: true } }),
+    prisma.premixAftermixLog.findMany({ select: { spvProduksiNik: true, leaderNik: true, inputBy: true } }),
+    prisma.colourMatchingLog.findMany({ select: { spvNik: true, spvColourMatchingNik: true, leaderNik: true, inputBy: true } }),
+    prisma.bongkaranLog.findMany({ select: { spvNik: true, leaderNik: true, inputBy: true } }),
+    prisma.packingLog.findMany({ select: { spvNik: true, leaderNik: true, inputBy: true } }),
+  ]);
+
+  for (const r of prod) {
+    add(spv, r.spvProduksiNik);
+    add(leader, r.leaderNik);
+    add(inputBy, r.inputBy);
+  }
+  for (const r of milling) {
+    add(spv, r.spvProduksiNik);
+    add(leader, r.leaderNik);
+    add(inputBy, r.inputBy);
+  }
+  for (const r of premixAftermix) {
+    add(spv, r.spvProduksiNik);
+    add(leader, r.leaderNik);
+    add(inputBy, r.inputBy);
+  }
+  for (const r of colour) {
+    add(spv, r.spvNik);
+    add(spv, r.spvColourMatchingNik);
+    add(leader, r.leaderNik);
+    add(inputBy, r.inputBy);
+  }
+  for (const r of bongkaran) {
+    add(spv, r.spvNik);
+    add(leader, r.leaderNik);
+    add(inputBy, r.inputBy);
+  }
+  for (const r of packing) {
+    add(spv, r.spvNik);
+    add(leader, r.leaderNik);
+    add(inputBy, r.inputBy);
+  }
+
+  return { spv, leader, inputBy };
+}
+
 export interface MemberKpiRow {
   nik: string;
   fullName: string;
   departemen: string | null;
   jobPosition: string | null;
+  /** Pernah diinput di kolom SPV (tahap manapun, kapan pun) -- lihat
+   * `fetchSpvLeaderInputByNiks`. Dasar badge "(S3)" di frontend. */
+  isSpv: boolean;
+  /** Pernah diinput di kolom Leader (tahap manapun, kapan pun) -- lihat
+   * `fetchSpvLeaderInputByNiks`. Dasar badge "(ST1)" di frontend. */
+  isLeader: boolean;
+  /** Pernah jadi "Input By" (yg submit form, tahap manapun, kapan pun) --
+   * lihat `fetchSpvLeaderInputByNiks`. Dasar badge "(Adm)" di frontend. */
+  isInputBy: boolean;
   outputActual: number;
   outputTarget: number;
   pctAchievement: number | null;
@@ -523,9 +600,12 @@ async function buildMemberKpiRows(f: Filters): Promise<{ rows: MemberKpiRow[]; u
   }
 
   const niks = Array.from(acc.keys());
-  const employees = niks.length
-    ? await prisma.masterEmployee.findMany({ where: { employeeId: { in: niks } }, select: { employeeId: true, fullName: true, departemen: true, jobPosition: true } })
-    : [];
+  const [employees, { spv, leader, inputBy }] = await Promise.all([
+    niks.length
+      ? prisma.masterEmployee.findMany({ where: { employeeId: { in: niks } }, select: { employeeId: true, fullName: true, departemen: true, jobPosition: true } })
+      : Promise.resolve([]),
+    fetchSpvLeaderInputByNiks(),
+  ]);
   const empByNik = new Map(employees.map((e) => [e.employeeId, e]));
 
   let rows: MemberKpiRow[] = niks.map((nik) => {
@@ -537,6 +617,9 @@ async function buildMemberKpiRows(f: Filters): Promise<{ rows: MemberKpiRow[]; u
       fullName: emp?.fullName ?? Array.from(a.names)[0] ?? nik,
       departemen: emp?.departemen ?? null,
       jobPosition: emp?.jobPosition ?? null,
+      isSpv: spv.has(nik),
+      isLeader: leader.has(nik),
+      isInputBy: inputBy.has(nik),
       outputActual: round2(a.outputActual),
       outputTarget: round2(a.outputTarget),
       pctAchievement: a.outputTarget > 0 ? round2((a.outputActual / a.outputTarget) * 100) : null,
@@ -611,6 +694,9 @@ export interface InactiveMember {
   fullName: string;
   departemen: string | null;
   jobPosition: string | null;
+  isSpv: boolean;
+  isLeader: boolean;
+  isInputBy: boolean;
 }
 
 /** Karyawan di Master Data (Data Karyawan) yg TIDAK tercatat aktif sama
@@ -625,7 +711,7 @@ export interface InactiveMember {
  * MENYARING daftar Master Data-nya sendiri, supaya "semua member produksi"
  * benar2 cuma yg Departemen-nya cocok, bukan seluruh karyawan perusahaan. */
 async function buildInactiveMembers(f: Filters): Promise<InactiveMember[]> {
-  const { rows } = await buildMemberKpiRows(f);
+  const [{ rows }, { spv, leader, inputBy }] = await Promise.all([buildMemberKpiRows(f), fetchSpvLeaderInputByNiks()]);
   const activeNiks = new Set(rows.map((r) => r.nik));
 
   // Plant TIDAK dipakai utk menyaring Master Data di sini -- field `plant` di
@@ -643,7 +729,15 @@ async function buildInactiveMembers(f: Filters): Promise<InactiveMember[]> {
 
   return employees
     .filter((e) => !activeNiks.has(e.employeeId))
-    .map((e) => ({ nik: e.employeeId, fullName: e.fullName, departemen: e.departemen, jobPosition: e.jobPosition }));
+    .map((e) => ({
+      nik: e.employeeId,
+      fullName: e.fullName,
+      departemen: e.departemen,
+      jobPosition: e.jobPosition,
+      isSpv: spv.has(e.employeeId),
+      isLeader: leader.has(e.employeeId),
+      isInputBy: inputBy.has(e.employeeId),
+    }));
 }
 
 produktivitasMemberRouter.get(
@@ -825,6 +919,16 @@ export interface StageTopResult {
    * (dikonfirmasi eksplisit user: jangan digabung ke skala bar yg sama,
    * supaya tidak menyesatkan). */
   avgPerDay: number;
+  /** Jumlah member yang tersentuh tahap ini (dasar hitung `avgPerMember`,
+   * 2026-12-08 instruksi eksplisit user: tab baru "Ringkasan & Tren" butuh
+   * grafik batang Total vs Rata-rata per Member per tahap). SAMA basis dgn
+   * `entries.length` di `buildStageResult` -- SEMUA member yg tersentuh,
+   * bukan cuma yg tampil di `top`/`bottom` (maks 5). */
+  memberCount: number;
+  /** Rata-rata Output tahap ini = totalOutput ÷ memberCount (BEDA dari
+   * `avgPerDay` yg pembaginya jumlah HARI, ini pembaginya jumlah ORANG) --
+   * 0 kalau tidak ada member sama sekali, supaya tidak dibagi nol. */
+  avgPerMember: number;
 }
 
 /** Filter panel "Top 5 per Tahap" SENGAJA mengabaikan filter "Tahap/Line
@@ -920,6 +1024,7 @@ async function buildTopByStage(
     // pernah kerja di tahap ini -- "Terendah" di sini berarti "paling sedikit
     // DI ANTARA yg mengerjakan", bukan "yg sama sekali tidak kerja").
     const bottom = entries.slice(-5).reverse().map(toMember);
+    const memberCount = entries.length;
     return {
       stage,
       label,
@@ -927,6 +1032,8 @@ async function buildTopByStage(
       bottom,
       totalOutput: Math.round(totalOutput * 100) / 100,
       avgPerDay: Math.round((totalOutput / dayCount) * 100) / 100,
+      memberCount,
+      avgPerMember: memberCount > 0 ? Math.round((totalOutput / memberCount) * 100) / 100 : 0,
     };
   }
 
@@ -957,6 +1064,135 @@ produktivitasMemberRouter.get(
     const metric = parseMetric(req.query.metric);
     const { stages, rangeDays } = await buildTopByStage(filters, metric);
     res.json({ success: true, data: { from: fromStr, to: toStr, rangeDays, metric, stages } });
+  })
+);
+
+// ===================== Grafik Produktivitas per Tahap per Bulan (2026-12-08) =====================
+
+export interface MonthlyStageSeries {
+  stage: string;
+  label: string;
+  /** Sama panjang & urutan dgn `months` di response -- total {metric} bulan
+   * itu, dijumlah dari SEMUA member yg tersentuh tahap ini (SAMA basis dgn
+   * `totalOutput` di `StageTopResult`, cuma dipecah per bulan). */
+  values: number[];
+}
+
+/** Grafik batang "perbulan selama 1 tahun" di panel "Grafik Produktivitas
+ * per Tahap" (2026-12-08, instruksi eksplisit user) -- SENGAJA rentang
+ * tanggalnya FIXED 12 bulan terakhir (termasuk bulan berjalan) terlepas dari
+ * filter Dari/Sampai Tanggal di atas (beda dari `buildTopByStage` yg ikut
+ * filter itu) -- user minta "selama 1 tahun" sbg jendela tetap, bukan ikut
+ * rentang bebas yg bisa cuma beberapa hari. Tetap ikut filter Departemen/
+ * Plant/metric & self-scope (`nik`), SAMA PERSIS dgn panel Top 5 per Tahap.
+ * Departemen baru bisa difilter SETELAH agregasi per-NIK (bukan waktu
+ * bucketing bulan) krn departemen itu properti member, bukan properti baris
+ * -- makanya struktur sementara di bawah 3 level (tahap -> bulan -> nik),
+ * BEDA dari `buildTopByStage` yg cuma 2 level (krn itu tidak perlu pecah
+ * per bulan). */
+async function buildMonthlyByStage(
+  f: { departemen: string | null; plant: string | null; nik: string | null },
+  metric: Metric,
+  now: Date
+): Promise<{ months: string[]; stages: MonthlyStageSeries[] }> {
+  const wibNow = new Date(now.getTime() + WIB_OFFSET_MS);
+  const monthStartUtc = (offsetFromCurrent: number) => Date.UTC(wibNow.getUTCFullYear(), wibNow.getUTCMonth() - offsetFromCurrent, 1);
+  const months: string[] = [];
+  for (let i = 11; i >= 0; i--) {
+    const d = new Date(monthStartUtc(i));
+    months.push(`${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`);
+  }
+  const from = new Date(monthStartUtc(11) - WIB_OFFSET_MS);
+  const to = now;
+
+  const touches = await fetchStageTouches({ from, to, departemen: null, plant: f.plant, section: null, nik: null });
+
+  // tahap -> bulan (YYYY-MM) -> nik -> value
+  const perStage = new Map<StageKey, Map<string, Map<string, number>>>();
+  for (const stage of STAGES_FOR_TOP_RANKING) perStage.set(stage, new Map());
+
+  for (const t of touches) {
+    if (!perStage.has(t.stage)) continue;
+    if (!t.finish) continue;
+    if (metric === "output" && t.actualQtyTotal === null) continue;
+    const identified = t.members.filter((m) => m.nik);
+    if (identified.length === 0) continue;
+    if (f.nik && !identified.some((m) => m.nik === f.nik)) continue;
+    const headcount = identified.length;
+    const monthKey = trendBucketKey(t.finish, "month").slice(0, 7);
+    const stageBucket = perStage.get(t.stage)!;
+    const monthBucket = stageBucket.get(monthKey) ?? new Map<string, number>();
+    for (const m of identified) {
+      if (f.nik && m.nik !== f.nik) continue;
+      monthBucket.set(m.nik!, (monthBucket.get(m.nik!) ?? 0) + memberMetricQty(metric, t, m, headcount));
+    }
+    stageBucket.set(monthKey, monthBucket);
+  }
+
+  // Spray Man (Approval) -- SAMA perlakuan dgn `buildTopByStage`, dipecah per bulan juga.
+  const approvalRows = await prisma.approvalSchedule.findMany({
+    where: {
+      finishApp: { not: null, gte: from, lte: to },
+      ...(f.plant ? { OR: [{ plant: f.plant }, { iuPlant: f.plant }] } : {}),
+    },
+    select: { orderQty: true, sprayManNik: true, finishApp: true },
+  });
+  const approvalBucket = new Map<string, Map<string, number>>(); // bulan -> nik -> value
+  for (const r of approvalRows) {
+    const nik = r.sprayManNik?.trim();
+    if (!nik || !r.finishApp) continue;
+    if (f.nik && nik !== f.nik) continue;
+    const monthKey = trendBucketKey(r.finishApp, "month").slice(0, 7);
+    const qty = metric === "order" ? 1 : parseQtyNumber(r.orderQty) ?? 0;
+    const monthBucket = approvalBucket.get(monthKey) ?? new Map<string, number>();
+    monthBucket.set(nik, (monthBucket.get(nik) ?? 0) + qty);
+    approvalBucket.set(monthKey, monthBucket);
+  }
+
+  const allNiks = new Set<string>();
+  for (const stageBucket of perStage.values()) for (const monthBucket of stageBucket.values()) for (const nik of monthBucket.keys()) allNiks.add(nik);
+  for (const monthBucket of approvalBucket.values()) for (const nik of monthBucket.keys()) allNiks.add(nik);
+
+  const employees = allNiks.size
+    ? await prisma.masterEmployee.findMany({ where: { employeeId: { in: Array.from(allNiks) } }, select: { employeeId: true, departemen: true } })
+    : [];
+  const empDept = new Map(employees.map((e) => [e.employeeId, (e.departemen ?? "").trim().toLowerCase()]));
+  const wantDept = f.departemen ? f.departemen.trim().toLowerCase() : null;
+
+  function sumMonth(monthBucket: Map<string, number> | undefined): number {
+    if (!monthBucket) return 0;
+    let total = 0;
+    for (const [nik, v] of monthBucket.entries()) {
+      if (wantDept && empDept.get(nik) !== wantDept) continue;
+      total += v;
+    }
+    return Math.round(total * 100) / 100;
+  }
+
+  const displayOrder: StageKey[] = ["PREMIX", "MILLING", "AFTERMIX", "COLOUR_MATCHING"];
+  const stages: MonthlyStageSeries[] = displayOrder.map((stage) => ({
+    stage,
+    label: STAGE_LABELS[stage],
+    values: months.map((mk) => sumMonth(perStage.get(stage)!.get(mk))),
+  }));
+  stages.push({ stage: "APPROVAL", label: "Spray Man (Approval)", values: months.map((mk) => sumMonth(approvalBucket.get(mk))) });
+  stages.push({ stage: "PACKING", label: STAGE_LABELS.PACKING, values: months.map((mk) => sumMonth(perStage.get("PACKING")!.get(mk))) });
+
+  return { months, stages };
+}
+
+produktivitasMemberRouter.get(
+  "/produktivitas-member/monthly-by-stage",
+  requireMenuView("produktivitasMember"),
+  asyncRoute(async (req: AuthedRequest, res) => {
+    const filters = {
+      departemen: req.query.departemen ? String(req.query.departemen) : null,
+      plant: req.query.plant ? String(req.query.plant) : null,
+      nik: enforceSelfScope(req, req.query.nik ? String(req.query.nik) : null),
+    };
+    const metric = parseMetric(req.query.metric);
+    const { months, stages } = await buildMonthlyByStage(filters, metric, new Date());
+    res.json({ success: true, data: { months, metric, stages } });
   })
 );
 

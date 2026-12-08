@@ -478,37 +478,92 @@ masterDataRouter.put(
   })
 );
 
-const updateTankTypeSchema = z.object({
+/// Edit (SEMUA kolom) / Tambah / Hapus baris Daftar Code Tanki langsung dari
+/// tabel (2026-12-07, instruksi eksplisit user: tombol "Edit"/"Hapus"/"Add"
+/// -- sebelumnya cuma Type Tanki yg bisa dikoreksi per-baris, kolom lain cuma
+/// bisa lewat upload ulang SELURUH file Excel, & tanki baru cuma bisa lewat
+/// import; laporan lapangan nyata soal Type Tanki salah yg memicu ini di
+/// 2026-10-21 tetap jadi alasan `requireFullAccess` dipertahankan: data ini
+/// menentukan rute produksi ke tanki fisik yg benar, disamakan level
+/// aksesnya dgn /tanks/import). `code` sendiri immutable sesudah dibuat
+/// (primary key, dipakai di banyak tabel log lain by-value) -- utk ganti
+/// Code Tanki, hapus baris lama & buat yg baru.
+const tankFieldsSchema = z.object({
+  taTb: z.string().trim().nullable().optional(),
+  tankCapacity: z.string().trim().nullable().optional(),
+  newNumber: z.string().trim().nullable().optional(),
+  locationPlant: z.string().trim().nullable().optional(),
   typeTanki: z.string().trim().min(1, "Type Tanki wajib diisi."),
 });
 
-/// Edit "Type Tanki" per-baris langsung dari tabel (2026-10-21, instruksi
-/// eksplisit user -- sebelumnya kolom ini cuma bisa dikoreksi lewat upload
-/// ulang SELURUH file Excel; laporan lapangan nyata: tank TA.01800.014 (IU
-/// Plant 2 No.14) tercatat SOLID padahal fisiknya METALLIC, sehingga Order yg
-/// butuh tanki metallic tidak dapat tanki krn portal menganggapnya solid).
-/// SENGAJA `requireFullAccess` (BUKAN requireWrite spt toggle Damaged di
-/// bawah) -- Type Tanki menentukan rute produksi ke tanki fisik yg benar,
-/// kesalahan di sini dampaknya lebih luas drpd checkbox Damaged yg memang
-/// dipakai rutin shop-floor, jadi disamakan level aksesnya dgn /tanks/import.
-masterDataRouter.put(
-  "/tanks/:code/type",
+const toNullableTankField = (v: unknown) => (v === "" || v == null ? null : v);
+
+masterDataRouter.post(
+  "/tanks",
   requireFullAccess,
   asyncRoute(async (req, res) => {
-    const parsed = updateTankTypeSchema.safeParse(req.body);
+    const code = String(req.body.code ?? "").trim();
+    if (!code) {
+      res.status(400).json({ success: false, message: "Code Tanki wajib diisi." });
+      return;
+    }
+    const parsed = tankFieldsSchema.safeParse({
+      taTb: toNullableTankField(req.body.taTb),
+      tankCapacity: toNullableTankField(req.body.tankCapacity),
+      newNumber: toNullableTankField(req.body.newNumber),
+      locationPlant: toNullableTankField(req.body.locationPlant),
+      typeTanki: req.body.typeTanki,
+    });
+    if (!parsed.success) {
+      res.status(400).json({ success: false, message: parsed.error.errors[0]?.message ?? "Data tidak valid." });
+      return;
+    }
+    const existing = await prisma.masterTank.findUnique({ where: { code } });
+    if (existing) {
+      res.status(409).json({ success: false, message: `Code Tanki ${code} sudah ada.` });
+      return;
+    }
+    const created = await prisma.masterTank.create({ data: { code, ...parsed.data } });
+    res.status(201).json({ success: true, message: "Code Tanki berhasil ditambahkan.", data: created });
+  })
+);
+
+masterDataRouter.put(
+  "/tanks/:code",
+  requireFullAccess,
+  asyncRoute(async (req, res) => {
+    const parsed = tankFieldsSchema.safeParse({
+      taTb: toNullableTankField(req.body.taTb),
+      tankCapacity: toNullableTankField(req.body.tankCapacity),
+      newNumber: toNullableTankField(req.body.newNumber),
+      locationPlant: toNullableTankField(req.body.locationPlant),
+      typeTanki: req.body.typeTanki,
+    });
     if (!parsed.success) {
       res.status(400).json({ success: false, message: parsed.error.errors[0]?.message ?? "Data tidak valid." });
       return;
     }
     const code = String(req.params.code);
-    const updated = await prisma.masterTank
-      .update({ where: { code }, data: { typeTanki: parsed.data.typeTanki } })
-      .catch(() => null);
+    const updated = await prisma.masterTank.update({ where: { code }, data: parsed.data }).catch(() => null);
     if (!updated) {
       res.status(404).json({ success: false, message: "Code Tanki tidak ditemukan." });
       return;
     }
-    res.json({ success: true, message: "Type Tanki berhasil diperbarui.", data: updated });
+    res.json({ success: true, message: "Code Tanki berhasil diperbarui.", data: updated });
+  })
+);
+
+masterDataRouter.delete(
+  "/tanks/:code",
+  requireFullAccess,
+  asyncRoute(async (req, res) => {
+    const code = String(req.params.code);
+    const deleted = await prisma.masterTank.delete({ where: { code } }).catch(() => null);
+    if (!deleted) {
+      res.status(404).json({ success: false, message: "Code Tanki tidak ditemukan." });
+      return;
+    }
+    res.json({ success: true, message: "Code Tanki berhasil dihapus." });
   })
 );
 
@@ -1084,24 +1139,90 @@ masterDataRouter.get(
   })
 );
 
-/// Input Email di tabel Master Data > Employee (2026-09-30, instruksi
-/// eksplisit user: fitur Notifikasi Order Macet). Field ini STATUS APLIKASI
-/// (bukan dari file HR) -- lihat pemulihannya saat import Replace di atas.
-/// Divalidasi format dasar. `.toLowerCase()` SEBELUM `.email()` -- SELALU
-/// disimpan huruf kecil (2026-10-06, instruksi eksplisit user: 1 email tidak
-/// boleh dipakai >1 karyawan) supaya `@unique` di schema.prisma efektif
-/// case-insensitive, sama pola dgn updateMyEmailSchema di auth.routes.ts.
+/// Edit baris Data Karyawan dari tombol "Edit" di tabel (2026-12-07, instruksi
+/// eksplisit user) -- SEMUA kolom yg bisa diisi dari file HR (Full Name,
+/// Organization, Job Position, Departemen, Plant) SEKARANG bisa dikoreksi
+/// manual lewat sini jg, bukan cuma Email spt sebelumnya (field APLIKASI,
+/// lihat komentar lama di atas -- pemulihannya saat import Replace tetap
+/// sama). `.toLowerCase()` SEBELUM `.email()` -- SELALU disimpan huruf kecil
+/// (2026-10-06, instruksi eksplisit user: 1 email tidak boleh dipakai >1
+/// karyawan) supaya `@unique` di schema.prisma efektif case-insensitive, sama
+/// pola dgn updateMyEmailSchema di auth.routes.ts. Semua field String?
+/// (kecuali fullName) boleh dikosongkan (`""` -> null, sama pola dgn email).
 const employeeUpdateSchema = z.object({
+  fullName: z.string().trim().min(1, "Full Name wajib diisi."),
+  organization: z.string().trim().nullable().optional(),
+  jobPosition: z.string().trim().nullable().optional(),
+  departemen: z.string().trim().nullable().optional(),
+  plant: z.string().trim().nullable().optional(),
   email: z.string().trim().toLowerCase().email("Format email tidak valid.").nullable().optional(),
 });
 
+const toNullableEmployeeField = (v: unknown) => (v === "" || v == null ? null : v);
+
+/// Tambah 1 karyawan baru langsung dari tombol "Add" di tabel (2026-12-07,
+/// instruksi eksplisit user) -- sebelumnya karyawan baru cuma bisa masuk
+/// lewat import ulang file Excel/CSV (mode Replace/Merge). KHUSUS Full
+/// Access, sama gerbang akses dgn Edit/Hapus di bawah.
+masterDataRouter.post(
+  "/employees",
+  requireFullAccess,
+  asyncRoute(async (req, res) => {
+    const employeeId = String(req.body.employeeId ?? "").trim();
+    if (!employeeId) {
+      res.status(400).json({ success: false, message: "Employee ID wajib diisi." });
+      return;
+    }
+    const parsed = employeeUpdateSchema.safeParse({
+      fullName: req.body.fullName,
+      organization: toNullableEmployeeField(req.body.organization),
+      jobPosition: toNullableEmployeeField(req.body.jobPosition),
+      departemen: toNullableEmployeeField(req.body.departemen),
+      plant: toNullableEmployeeField(req.body.plant),
+      email: toNullableEmployeeField(req.body.email),
+    });
+    if (!parsed.success) {
+      res.status(400).json({ success: false, message: parsed.error.issues[0]?.message ?? "Data tidak valid." });
+      return;
+    }
+    const existing = await prisma.masterEmployee.findUnique({ where: { employeeId } });
+    if (existing) {
+      res.status(409).json({ success: false, message: `Employee ID ${employeeId} sudah ada.` });
+      return;
+    }
+    if (parsed.data.email) {
+      const owner = await prisma.masterEmployee.findUnique({ where: { email: parsed.data.email } });
+      if (owner) {
+        res.status(409).json({
+          success: false,
+          message: `Email ini sudah dipakai oleh ${owner.fullName} (NIK ${owner.employeeId}).`,
+        });
+        return;
+      }
+    }
+    const created = await prisma.masterEmployee.create({ data: { employeeId, ...parsed.data } });
+    res.status(201).json({ success: true, message: "Karyawan baru berhasil ditambahkan.", data: created });
+  })
+);
+
+/// Edit (SEMUA kolom) & Hapus baris Data Karyawan (2026-12-07, instruksi
+/// eksplisit user: tombol "Edit" & "Hapus" di tabel) -- KHUSUS Full Access,
+/// sama persis gerbang akses yg SUDAH dipakai utk tampilkan/sembunyikan
+/// tombol edit Email sebelumnya (`canEditEmployee` di frontend) -- dinaikkan
+/// dari `requireWrite` krn sekarang bisa ubah/hapus identitas karyawan
+/// sepenuhnya, bukan cuma 1 field notifikasi.
 masterDataRouter.put(
   "/employees/:employeeId",
-  requireWrite,
+  requireFullAccess,
   asyncRoute(async (req, res) => {
     const employeeId = String(req.params.employeeId);
     const parsed = employeeUpdateSchema.safeParse({
-      email: req.body.email === "" ? null : req.body.email,
+      fullName: req.body.fullName,
+      organization: toNullableEmployeeField(req.body.organization),
+      jobPosition: toNullableEmployeeField(req.body.jobPosition),
+      departemen: toNullableEmployeeField(req.body.departemen),
+      plant: toNullableEmployeeField(req.body.plant),
+      email: toNullableEmployeeField(req.body.email),
     });
     if (!parsed.success) {
       res.status(400).json({ success: false, message: parsed.error.issues[0]?.message ?? "Data tidak valid." });
@@ -1125,6 +1246,20 @@ masterDataRouter.put(
       return;
     }
     res.json({ success: true, message: "Data karyawan berhasil diperbarui.", data: updated });
+  })
+);
+
+masterDataRouter.delete(
+  "/employees/:employeeId",
+  requireFullAccess,
+  asyncRoute(async (req, res) => {
+    const employeeId = String(req.params.employeeId);
+    const deleted = await prisma.masterEmployee.delete({ where: { employeeId } }).catch(() => null);
+    if (!deleted) {
+      res.status(404).json({ success: false, message: "Karyawan tidak ditemukan." });
+      return;
+    }
+    res.json({ success: true, message: "Data karyawan berhasil dihapus." });
   })
 );
 

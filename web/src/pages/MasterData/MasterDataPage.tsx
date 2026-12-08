@@ -1,7 +1,8 @@
-import { ChangeEvent, useEffect, useMemo, useState } from "react";
+import { ChangeEvent, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../../api/client";
 import DataTable from "../../components/DataTable";
+import Modal from "../../components/Modal";
 import { formatDateTime } from "../../lib/datetime";
 import { useAuth } from "../../auth/AuthContext";
 
@@ -172,77 +173,6 @@ function FlowCheckbox({
   );
 }
 
-/** Input email inline di tabel Master Data > Employee (2026-09-30, instruksi
- * eksplisit user: fitur Notifikasi Order Macet) -- commit lewat onBlur (bukan
- * tiap ketikan) supaya tidak spam PUT request, mirip FlowCheckbox tapi utk teks. */
-function EmailCell({
-  value,
-  disabled,
-  pending,
-  onCommit,
-}: {
-  value: string | null;
-  disabled?: boolean;
-  pending?: boolean;
-  onCommit: (next: string) => void;
-}) {
-  const [draft, setDraft] = useState(value ?? "");
-  return (
-    <input
-      type="email"
-      value={draft}
-      disabled={disabled || pending}
-      placeholder="-"
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={() => {
-        const next = draft.trim();
-        if (next !== (value ?? "")) onCommit(next);
-      }}
-      style={{ width: "100%", minWidth: 180, padding: "4px 6px", border: "1px solid var(--border)", borderRadius: 4 }}
-    />
-  );
-}
-
-/** Input "Type Tanki" inline di tabel Master Data > Tanki (2026-10-21,
- * instruksi eksplisit user -- sebelumnya kolom ini cuma bisa dikoreksi lewat
- * upload ulang SELURUH file Excel; laporan lapangan nyata: tank TA.01800.014
- * tercatat SOLID padahal fisiknya METALLIC). Commit lewat onBlur, sama pola
- * dgn EmailCell. `datalistId` menunjuk ke <datalist> berisi semua nilai Type
- * Tanki yg SUDAH ADA di data saat ini (autocomplete, BUKAN daftar baku --
- * field sumbernya bebas teks apa saja dari Excel, banyak varian: SOLID,
- * METALLIC, SOLID PUTIH, FOR ALL TYPES STAINLESS, dst). */
-function TankTypeCell({
-  value,
-  datalistId,
-  disabled,
-  pending,
-  onCommit,
-}: {
-  value: string | null;
-  datalistId: string;
-  disabled?: boolean;
-  pending?: boolean;
-  onCommit: (next: string) => void;
-}) {
-  const [draft, setDraft] = useState(value ?? "");
-  useEffect(() => setDraft(value ?? ""), [value]);
-  return (
-    <input
-      list={datalistId}
-      value={draft}
-      disabled={disabled || pending}
-      placeholder="-"
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={() => {
-        const next = draft.trim();
-        if (next && next !== (value ?? "")) onCommit(next);
-        else setDraft(value ?? "");
-      }}
-      style={{ width: "100%", minWidth: 140, padding: "4px 6px", border: "1px solid var(--border)", borderRadius: 4 }}
-    />
-  );
-}
-
 type Tab = "cooispi" | "tanki" | "mesin" | "employee" | "flow" | "partYamaha";
 
 function ImportCard({
@@ -319,6 +249,13 @@ export default function MasterDataPage() {
    * laporan lapangan tank TA.01800.014 salah tercatat SOLID padahal
    * METALLIC), jadi dikunci FULL_ACCESS sama spt endpoint-nya di server. */
   const canEditTankType = user?.access === "FULL_ACCESS";
+  /** Sama spt canEditTankType dkk -- tombol Edit/Hapus/Add Code Mesin di
+   * tabel ini dikunci FULL_ACCESS (2026-12-07, instruksi eksplisit user),
+   * meski endpoint PUT /mesin/:code sendiri `requireWrite` (dipakai jg oleh
+   * Dashboard > Mesin Monitoring utk koreksi Lokasi rutin oleh SPV) --
+   * konsisten dgn gaya tab lain di Master Data yg dikunci lebih ketat drpd
+   * izin minimum backend-nya. */
+  const canEditMesin = user?.access === "FULL_ACCESS";
   const [tab, setTab] = useState<Tab>("cooispi");
 
   const [orderResult, setOrderResult] = useState("");
@@ -464,6 +401,69 @@ export default function MasterDataPage() {
     },
   });
 
+  // Pop-up Edit, tombol Hapus, & pop-up Add Code Mesin baru (2026-12-07,
+  // instruksi eksplisit user) -- endpoint POST/PUT/DELETE /master-data/mesin
+  // SUDAH ADA sebelumnya (dipakai Dashboard > Mesin Monitoring), di sini
+  // cuma disambungkan jg ke tabel Master Data, pola SAMA PERSIS dgn
+  // Tanki/Data Karyawan di atas.
+  const [mesinFieldError, setMesinFieldError] = useState("");
+  const [editMesinCode, setEditMesinCode] = useState<string | null>(null);
+  const [editMesinLokasi, setEditMesinLokasi] = useState("");
+  const [editMesinError, setEditMesinError] = useState("");
+
+  function startEditMesin(row: MasterMesinRow) {
+    setEditMesinCode(row.code);
+    setEditMesinLokasi(row.lokasi ?? "");
+    setEditMesinError("");
+  }
+
+  const updateMesinMutation = useMutation({
+    mutationFn: () =>
+      api
+        .put<{ success: boolean; data: MasterMesinRow }>(`/master-data/mesin/${encodeURIComponent(editMesinCode!)}`, {
+          lokasi: editMesinLokasi.trim(),
+        })
+        .then((r) => r.data),
+    onSuccess: (updatedRow) => {
+      queryClient.setQueryData<MasterMesinRow[]>(["master-mesin-full", mesinSearch], (old) =>
+        old?.map((r) => (r.code === updatedRow.code ? updatedRow : r))
+      );
+      setEditMesinCode(null);
+    },
+    onError: (err) => setEditMesinError(err instanceof ApiError ? err.message : "Gagal menyimpan Code Mesin."),
+  });
+
+  const deleteMesinMutation = useMutation({
+    mutationFn: (code: string) => api.delete(`/master-data/mesin/${encodeURIComponent(code)}`),
+    onSuccess: () => {
+      setMesinFieldError("");
+      queryClient.invalidateQueries({ queryKey: ["master-mesin-full"] });
+    },
+    onError: (err) => setMesinFieldError(err instanceof ApiError ? err.message : "Gagal menghapus Code Mesin."),
+  });
+
+  const [addMesinOpen, setAddMesinOpen] = useState(false);
+  const [addMesinCode, setAddMesinCode] = useState("");
+  const [addMesinLokasi, setAddMesinLokasi] = useState("");
+  const [addMesinError, setAddMesinError] = useState("");
+
+  const createMesinMutation = useMutation({
+    mutationFn: () =>
+      api
+        .post<{ success: boolean; data: MasterMesinRow }>("/master-data/mesin", {
+          code: addMesinCode.trim(),
+          lokasi: addMesinLokasi.trim(),
+        })
+        .then((r) => r.data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["master-mesin-full"] });
+      setAddMesinOpen(false);
+      setAddMesinCode("");
+      setAddMesinLokasi("");
+    },
+    onError: (err) => setAddMesinError(err instanceof ApiError ? err.message : "Gagal menambahkan Code Mesin."),
+  });
+
   const flowQuery = useQuery({
     queryKey: ["master-material-flow", flowSearch],
     queryFn: () =>
@@ -550,45 +550,166 @@ export default function MasterDataPage() {
   }
 
   const [employeeFieldError, setEmployeeFieldError] = useState("");
-  const [pendingEmployeeCell, setPendingEmployeeCell] = useState<string | null>(null);
 
-  const updateEmployeeField = useMutation({
-    mutationFn: ({ employeeId, field, value }: { employeeId: string; field: "email"; value: string }) =>
+  // Pop-up Edit & tombol Hapus per baris Data Karyawan (2026-12-07, instruksi
+  // eksplisit user) -- SEMUA kolom (Full Name/Organization/Job Position/
+  // Departemen/Plant/Email) sekarang dikoreksi lewat 1 pop-up, pola SAMA
+  // PERSIS dgn pop-up Edit User di UserManagementPage.tsx (klik "Edit" di
+  // baris tabel -> isi form -> Simpan/Batal), GANTI dari input Email inline
+  // per sel yg sebelumnya satu-satunya cara edit (EmailCell, SEKARANG sudah
+  // tidak dipakai lagi).
+  type EmployeeEditForm = { fullName: string; organization: string; jobPosition: string; departemen: string; plant: string; email: string };
+  const emptyEmployeeEditForm: EmployeeEditForm = { fullName: "", organization: "", jobPosition: "", departemen: "", plant: "", email: "" };
+  const [editEmployeeId, setEditEmployeeId] = useState<string | null>(null);
+  const [editEmployeeForm, setEditEmployeeForm] = useState<EmployeeEditForm>(emptyEmployeeEditForm);
+  const [editEmployeeError, setEditEmployeeError] = useState("");
+
+  function startEditEmployee(row: MasterEmployeeRow) {
+    setEditEmployeeId(row.employeeId);
+    setEditEmployeeForm({
+      fullName: row.fullName,
+      organization: row.organization ?? "",
+      jobPosition: row.jobPosition ?? "",
+      departemen: row.departemen ?? "",
+      plant: row.plant ?? "",
+      email: row.email ?? "",
+    });
+    setEditEmployeeError("");
+  }
+
+  const updateEmployeeMutation = useMutation({
+    mutationFn: () =>
       api
-        .put<{ success: boolean; data: MasterEmployeeRow }>(`/master-data/employees/${encodeURIComponent(employeeId)}`, {
-          [field]: value,
+        .put<{ success: boolean; data: MasterEmployeeRow }>(`/master-data/employees/${encodeURIComponent(editEmployeeId!)}`, {
+          fullName: editEmployeeForm.fullName.trim(),
+          organization: editEmployeeForm.organization.trim(),
+          jobPosition: editEmployeeForm.jobPosition.trim(),
+          departemen: editEmployeeForm.departemen.trim(),
+          plant: editEmployeeForm.plant.trim(),
+          email: editEmployeeForm.email.trim(),
         })
         .then((r) => r.data),
-    onMutate: ({ employeeId, field }) => {
-      setEmployeeFieldError("");
-      setPendingEmployeeCell(`${employeeId}:${field}`);
-    },
-    onSuccess: (updatedRow, { employeeId }) => {
+    onSuccess: (updatedRow) => {
       queryClient.setQueryData<MasterEmployeeRow[]>(["master-employees", employeeSearch], (old) =>
-        old?.map((r) => (r.employeeId === employeeId ? updatedRow : r))
+        old?.map((r) => (r.employeeId === updatedRow.employeeId ? updatedRow : r))
       );
+      setEditEmployeeId(null);
     },
-    onError: (err) => setEmployeeFieldError(err instanceof ApiError ? err.message : "Gagal menyimpan perubahan Data Karyawan."),
-    onSettled: () => setPendingEmployeeCell(null),
+    onError: (err) => setEditEmployeeError(err instanceof ApiError ? err.message : "Gagal menyimpan perubahan Data Karyawan."),
+  });
+
+  const deleteEmployeeMutation = useMutation({
+    mutationFn: (employeeId: string) => api.delete(`/master-data/employees/${encodeURIComponent(employeeId)}`),
+    onSuccess: () => {
+      setEmployeeFieldError("");
+      queryClient.invalidateQueries({ queryKey: ["master-employees"] });
+    },
+    onError: (err) => setEmployeeFieldError(err instanceof ApiError ? err.message : "Gagal menghapus data karyawan."),
+  });
+
+  // Pop-up "Add Karyawan Baru" (2026-12-07, instruksi eksplisit user) --
+  // sebelumnya karyawan baru cuma bisa masuk lewat import ulang file Excel/CSV.
+  type EmployeeAddForm = EmployeeEditForm & { employeeId: string };
+  const [addEmployeeOpen, setAddEmployeeOpen] = useState(false);
+  const [addEmployeeForm, setAddEmployeeForm] = useState<EmployeeAddForm>({ employeeId: "", ...emptyEmployeeEditForm });
+  const [addEmployeeError, setAddEmployeeError] = useState("");
+
+  const createEmployeeMutation = useMutation({
+    mutationFn: () =>
+      api.post<{ success: boolean; data: MasterEmployeeRow }>("/master-data/employees", {
+        employeeId: addEmployeeForm.employeeId.trim(),
+        fullName: addEmployeeForm.fullName.trim(),
+        organization: addEmployeeForm.organization.trim(),
+        jobPosition: addEmployeeForm.jobPosition.trim(),
+        departemen: addEmployeeForm.departemen.trim(),
+        plant: addEmployeeForm.plant.trim(),
+        email: addEmployeeForm.email.trim(),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["master-employees"] });
+      setAddEmployeeOpen(false);
+      setAddEmployeeForm({ employeeId: "", ...emptyEmployeeEditForm });
+    },
+    onError: (err) => setAddEmployeeError(err instanceof ApiError ? err.message : "Gagal menambahkan karyawan baru."),
   });
 
   const [tankFieldError, setTankFieldError] = useState("");
-  const [pendingTankCell, setPendingTankCell] = useState<string | null>(null);
 
-  const updateTankType = useMutation({
-    mutationFn: ({ code, typeTanki }: { code: string; typeTanki: string }) =>
-      api.put<{ success: boolean; data: MasterTankRow }>(`/master-data/tanks/${encodeURIComponent(code)}/type`, { typeTanki }).then((r) => r.data),
-    onMutate: ({ code }) => {
-      setTankFieldError("");
-      setPendingTankCell(code);
-    },
-    onSuccess: (updatedRow, { code }) => {
+  // Pop-up Edit, tombol Hapus, & pop-up Add Code Tanki baru (2026-12-07,
+  // instruksi eksplisit user) -- GANTI dari TankTypeCell inline (cuma Type
+  // Tanki) jadi 1 pop-up utk SEMUA kolom, pola SAMA PERSIS dgn Data Karyawan
+  // di atas (`startEditEmployee`/`updateEmployeeMutation`/dst).
+  type TankEditForm = { taTb: string; tankCapacity: string; newNumber: string; locationPlant: string; typeTanki: string };
+  const emptyTankForm: TankEditForm = { taTb: "", tankCapacity: "", newNumber: "", locationPlant: "", typeTanki: "" };
+  const [editTankCode, setEditTankCode] = useState<string | null>(null);
+  const [editTankForm, setEditTankForm] = useState<TankEditForm>(emptyTankForm);
+  const [editTankError, setEditTankError] = useState("");
+
+  function startEditTank(row: MasterTankRow) {
+    setEditTankCode(row.code);
+    setEditTankForm({
+      taTb: row.taTb ?? "",
+      tankCapacity: row.tankCapacity ?? "",
+      newNumber: row.newNumber ?? "",
+      locationPlant: row.locationPlant ?? "",
+      typeTanki: row.typeTanki ?? "",
+    });
+    setEditTankError("");
+  }
+
+  const updateTankMutation = useMutation({
+    mutationFn: () =>
+      api
+        .put<{ success: boolean; data: MasterTankRow }>(`/master-data/tanks/${encodeURIComponent(editTankCode!)}`, {
+          taTb: editTankForm.taTb.trim(),
+          tankCapacity: editTankForm.tankCapacity.trim(),
+          newNumber: editTankForm.newNumber.trim(),
+          locationPlant: editTankForm.locationPlant.trim(),
+          typeTanki: editTankForm.typeTanki.trim(),
+        })
+        .then((r) => r.data),
+    onSuccess: (updatedRow) => {
       queryClient.setQueryData<MasterTankRow[]>(["master-tanks-full", tankSearch], (old) =>
-        old?.map((r) => (r.code === code ? updatedRow : r))
+        old?.map((r) => (r.code === updatedRow.code ? updatedRow : r))
       );
+      setEditTankCode(null);
     },
-    onError: (err) => setTankFieldError(err instanceof ApiError ? err.message : "Gagal menyimpan Type Tanki."),
-    onSettled: () => setPendingTankCell(null),
+    onError: (err) => setEditTankError(err instanceof ApiError ? err.message : "Gagal menyimpan Code Tanki."),
+  });
+
+  const deleteTankMutation = useMutation({
+    mutationFn: (code: string) => api.delete(`/master-data/tanks/${encodeURIComponent(code)}`),
+    onSuccess: () => {
+      setTankFieldError("");
+      queryClient.invalidateQueries({ queryKey: ["master-tanks-full"] });
+    },
+    onError: (err) => setTankFieldError(err instanceof ApiError ? err.message : "Gagal menghapus Code Tanki."),
+  });
+
+  const [addTankOpen, setAddTankOpen] = useState(false);
+  const [addTankCode, setAddTankCode] = useState("");
+  const [addTankForm, setAddTankForm] = useState<TankEditForm>(emptyTankForm);
+  const [addTankError, setAddTankError] = useState("");
+
+  const createTankMutation = useMutation({
+    mutationFn: () =>
+      api
+        .post<{ success: boolean; data: MasterTankRow }>("/master-data/tanks", {
+          code: addTankCode.trim(),
+          taTb: addTankForm.taTb.trim(),
+          tankCapacity: addTankForm.tankCapacity.trim(),
+          newNumber: addTankForm.newNumber.trim(),
+          locationPlant: addTankForm.locationPlant.trim(),
+          typeTanki: addTankForm.typeTanki.trim(),
+        })
+        .then((r) => r.data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["master-tanks-full"] });
+      setAddTankOpen(false);
+      setAddTankCode("");
+      setAddTankForm(emptyTankForm);
+    },
+    onError: (err) => setAddTankError(err instanceof ApiError ? err.message : "Gagal menambahkan Code Tanki."),
   });
 
   const tankTypeOptions = useMemo(
@@ -667,14 +788,28 @@ export default function MasterDataPage() {
           />
 
           <div className="panel">
-            <div className="panel-header">Code Tanki Saat Ini ({tanksQuery.data?.length ?? 0} ditampilkan)</div>
+            <div
+              className="panel-header"
+              style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
+            >
+              <span>Code Tanki Saat Ini ({tanksQuery.data?.length ?? 0} ditampilkan)</span>
+              {canEditTankType && (
+                <button
+                  className="btn btn-success"
+                  type="button"
+                  onClick={() => {
+                    setAddTankCode("");
+                    setAddTankForm(emptyTankForm);
+                    setAddTankError("");
+                    setAddTankOpen(true);
+                  }}
+                >
+                  + Add Code Tanki
+                </button>
+              )}
+            </div>
             <div className="panel-body">
               <LastUpdatedNote value={lastUpdatedQuery.data?.tanki} />
-              {canEditTankType && (
-                <p style={{ margin: "0 0 12px", fontSize: "0.85rem", color: "var(--text-muted)" }}>
-                  Kolom Type Tanki bisa dikoreksi langsung per-baris di sini (tidak perlu upload ulang file Excel).
-                </p>
-              )}
               {tankFieldError && <p style={{ color: "var(--danger)", fontSize: "0.85rem" }}>{tankFieldError}</p>}
               <input
                 placeholder="Cari Code Tanki..."
@@ -699,25 +834,160 @@ export default function MasterDataPage() {
                   { key: "tankCapacity", label: "Tank Capacity", render: (r) => r.tankCapacity ?? "-" },
                   { key: "newNumber", label: "New Number", render: (r) => r.newNumber ?? "-" },
                   { key: "locationPlant", label: "Location / Plant", render: (r) => r.locationPlant ?? "-" },
-                  {
-                    key: "typeTanki",
-                    label: "Type Tanki",
-                    render: (r) =>
-                      canEditTankType ? (
-                        <TankTypeCell
-                          value={r.typeTanki}
-                          datalistId="tank-type-options"
-                          pending={pendingTankCell === r.code}
-                          onCommit={(next) => updateTankType.mutate({ code: r.code, typeTanki: next })}
-                        />
-                      ) : (
-                        r.typeTanki ?? "-"
-                      ),
-                  },
+                  { key: "typeTanki", label: "Type Tanki", render: (r) => r.typeTanki ?? "-" },
+                  ...(canEditTankType
+                    ? [
+                        {
+                          key: "actions",
+                          label: "Aksi",
+                          render: (r: MasterTankRow) => (
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <button className="btn btn-outline" type="button" onClick={() => startEditTank(r)}>
+                                Edit
+                              </button>
+                              <button
+                                className="btn btn-danger"
+                                type="button"
+                                onClick={() => {
+                                  if (confirm(`Hapus Code Tanki ${r.code}?`)) deleteTankMutation.mutate(r.code);
+                                }}
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          ),
+                          csvValue: () => "",
+                        },
+                      ]
+                    : []),
                 ]}
               />
             </div>
           </div>
+
+          {editTankCode && (
+            <Modal title={`Edit Code Tanki — ${editTankCode}`} onClose={() => setEditTankCode(null)} width={560}>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setEditTankError("");
+                  updateTankMutation.mutate();
+                }}
+              >
+                <div className="field-grid">
+                  <div className="field">
+                    <label>TA/TB</label>
+                    <input value={editTankForm.taTb} onChange={(e) => setEditTankForm({ ...editTankForm, taTb: e.target.value })} />
+                  </div>
+                  <div className="field">
+                    <label>Tank Capacity</label>
+                    <input
+                      value={editTankForm.tankCapacity}
+                      onChange={(e) => setEditTankForm({ ...editTankForm, tankCapacity: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>New Number</label>
+                    <input
+                      value={editTankForm.newNumber}
+                      onChange={(e) => setEditTankForm({ ...editTankForm, newNumber: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Location / Plant</label>
+                    <input
+                      value={editTankForm.locationPlant}
+                      onChange={(e) => setEditTankForm({ ...editTankForm, locationPlant: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Type Tanki</label>
+                    <input
+                      list="tank-type-options"
+                      value={editTankForm.typeTanki}
+                      onChange={(e) => setEditTankForm({ ...editTankForm, typeTanki: e.target.value })}
+                      required
+                    />
+                  </div>
+                </div>
+
+                {editTankError && <p className="error-text">{editTankError}</p>}
+
+                <div style={{ marginTop: 14, display: "flex", gap: 10 }}>
+                  <button className="btn btn-success" type="submit" disabled={updateTankMutation.isPending}>
+                    {updateTankMutation.isPending ? "Menyimpan..." : "Simpan Perubahan"}
+                  </button>
+                  <button className="btn btn-outline" type="button" onClick={() => setEditTankCode(null)}>
+                    Batal
+                  </button>
+                </div>
+              </form>
+            </Modal>
+          )}
+
+          {addTankOpen && (
+            <Modal title="Add Code Tanki Baru" onClose={() => setAddTankOpen(false)} width={560}>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setAddTankError("");
+                  createTankMutation.mutate();
+                }}
+              >
+                <div className="field-grid">
+                  <div className="field">
+                    <label>Code Tanki</label>
+                    <input value={addTankCode} onChange={(e) => setAddTankCode(e.target.value)} required />
+                  </div>
+                  <div className="field">
+                    <label>TA/TB</label>
+                    <input value={addTankForm.taTb} onChange={(e) => setAddTankForm({ ...addTankForm, taTb: e.target.value })} />
+                  </div>
+                  <div className="field">
+                    <label>Tank Capacity</label>
+                    <input
+                      value={addTankForm.tankCapacity}
+                      onChange={(e) => setAddTankForm({ ...addTankForm, tankCapacity: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>New Number</label>
+                    <input
+                      value={addTankForm.newNumber}
+                      onChange={(e) => setAddTankForm({ ...addTankForm, newNumber: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Location / Plant</label>
+                    <input
+                      value={addTankForm.locationPlant}
+                      onChange={(e) => setAddTankForm({ ...addTankForm, locationPlant: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Type Tanki</label>
+                    <input
+                      list="tank-type-options"
+                      value={addTankForm.typeTanki}
+                      onChange={(e) => setAddTankForm({ ...addTankForm, typeTanki: e.target.value })}
+                      required
+                    />
+                  </div>
+                </div>
+
+                {addTankError && <p className="error-text">{addTankError}</p>}
+
+                <div style={{ marginTop: 14, display: "flex", gap: 10 }}>
+                  <button className="btn btn-success" type="submit" disabled={createTankMutation.isPending}>
+                    {createTankMutation.isPending ? "Menyimpan..." : "Tambah Code Tanki"}
+                  </button>
+                  <button className="btn btn-outline" type="button" onClick={() => setAddTankOpen(false)}>
+                    Batal
+                  </button>
+                </div>
+              </form>
+            </Modal>
+          )}
         </>
       )}
 
@@ -733,9 +1003,29 @@ export default function MasterDataPage() {
           />
 
           <div className="panel">
-            <div className="panel-header">Code Mesin Saat Ini ({mesinQuery.data?.length ?? 0} ditampilkan)</div>
+            <div
+              className="panel-header"
+              style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
+            >
+              <span>Code Mesin Saat Ini ({mesinQuery.data?.length ?? 0} ditampilkan)</span>
+              {canEditMesin && (
+                <button
+                  className="btn btn-success"
+                  type="button"
+                  onClick={() => {
+                    setAddMesinCode("");
+                    setAddMesinLokasi("");
+                    setAddMesinError("");
+                    setAddMesinOpen(true);
+                  }}
+                >
+                  + Add Code Mesin
+                </button>
+              )}
+            </div>
             <div className="panel-body">
               <LastUpdatedNote value={lastUpdatedQuery.data?.mesin} />
+              {mesinFieldError && <p style={{ color: "var(--danger)", fontSize: "0.85rem" }}>{mesinFieldError}</p>}
               <input
                 placeholder="Cari Code Mesin..."
                 value={mesinSearch}
@@ -751,10 +1041,97 @@ export default function MasterDataPage() {
                 columns={[
                   { key: "code", label: "Code Mesin", render: (r) => r.code },
                   { key: "lokasi", label: "Lokasi", render: (r) => r.lokasi ?? "-" },
+                  ...(canEditMesin
+                    ? [
+                        {
+                          key: "actions",
+                          label: "Aksi",
+                          render: (r: MasterMesinRow) => (
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <button className="btn btn-outline" type="button" onClick={() => startEditMesin(r)}>
+                                Edit
+                              </button>
+                              <button
+                                className="btn btn-danger"
+                                type="button"
+                                onClick={() => {
+                                  if (confirm(`Hapus Code Mesin ${r.code}?`)) deleteMesinMutation.mutate(r.code);
+                                }}
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          ),
+                          csvValue: () => "",
+                        },
+                      ]
+                    : []),
                 ]}
               />
             </div>
           </div>
+
+          {editMesinCode && (
+            <Modal title={`Edit Code Mesin — ${editMesinCode}`} onClose={() => setEditMesinCode(null)} width={480}>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setEditMesinError("");
+                  updateMesinMutation.mutate();
+                }}
+              >
+                <div className="field">
+                  <label>Lokasi</label>
+                  <input value={editMesinLokasi} onChange={(e) => setEditMesinLokasi(e.target.value)} />
+                </div>
+
+                {editMesinError && <p className="error-text">{editMesinError}</p>}
+
+                <div style={{ marginTop: 14, display: "flex", gap: 10 }}>
+                  <button className="btn btn-success" type="submit" disabled={updateMesinMutation.isPending}>
+                    {updateMesinMutation.isPending ? "Menyimpan..." : "Simpan Perubahan"}
+                  </button>
+                  <button className="btn btn-outline" type="button" onClick={() => setEditMesinCode(null)}>
+                    Batal
+                  </button>
+                </div>
+              </form>
+            </Modal>
+          )}
+
+          {addMesinOpen && (
+            <Modal title="Add Code Mesin Baru" onClose={() => setAddMesinOpen(false)} width={480}>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setAddMesinError("");
+                  createMesinMutation.mutate();
+                }}
+              >
+                <div className="field-grid">
+                  <div className="field">
+                    <label>Code Mesin</label>
+                    <input value={addMesinCode} onChange={(e) => setAddMesinCode(e.target.value)} required />
+                  </div>
+                  <div className="field">
+                    <label>Lokasi</label>
+                    <input value={addMesinLokasi} onChange={(e) => setAddMesinLokasi(e.target.value)} />
+                  </div>
+                </div>
+
+                {addMesinError && <p className="error-text">{addMesinError}</p>}
+
+                <div style={{ marginTop: 14, display: "flex", gap: 10 }}>
+                  <button className="btn btn-success" type="submit" disabled={createMesinMutation.isPending}>
+                    {createMesinMutation.isPending ? "Menyimpan..." : "Tambah Code Mesin"}
+                  </button>
+                  <button className="btn btn-outline" type="button" onClick={() => setAddMesinOpen(false)}>
+                    Batal
+                  </button>
+                </div>
+              </form>
+            </Modal>
+          )}
         </>
       )}
 
@@ -770,7 +1147,25 @@ export default function MasterDataPage() {
           />
 
           <div className="panel">
-            <div className="panel-header">Data Karyawan Saat Ini ({employeesQuery.data?.length ?? 0} ditampilkan)</div>
+            <div
+              className="panel-header"
+              style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
+            >
+              <span>Data Karyawan Saat Ini ({employeesQuery.data?.length ?? 0} ditampilkan)</span>
+              {canEditEmployee && (
+                <button
+                  className="btn btn-success"
+                  type="button"
+                  onClick={() => {
+                    setAddEmployeeForm({ employeeId: "", ...emptyEmployeeEditForm });
+                    setAddEmployeeError("");
+                    setAddEmployeeOpen(true);
+                  }}
+                >
+                  + Add Karyawan
+                </button>
+              )}
+            </div>
             <div className="panel-body">
               <LastUpdatedNote value={lastUpdatedQuery.data?.employee} />
               {canEditEmployee && (
@@ -800,26 +1195,186 @@ export default function MasterDataPage() {
                   { key: "jobPosition", label: "Job Position", render: (r) => r.jobPosition ?? "-" },
                   { key: "departemen", label: "Departemen", render: (r) => r.departemen ?? "-" },
                   { key: "plant", label: "Plant", render: (r) => r.plant ?? "-" },
-                  {
-                    key: "email",
-                    label: "Email",
-                    render: (r) =>
-                      canEditEmployee ? (
-                        <EmailCell
-                          value={r.email}
-                          pending={pendingEmployeeCell === `${r.employeeId}:email`}
-                          onCommit={(next) =>
-                            updateEmployeeField.mutate({ employeeId: r.employeeId, field: "email", value: next })
-                          }
-                        />
-                      ) : (
-                        r.email ?? "-"
-                      ),
-                  },
+                  { key: "email", label: "Email", render: (r) => r.email ?? "-" },
+                  ...(canEditEmployee
+                    ? [
+                        {
+                          key: "actions",
+                          label: "Aksi",
+                          render: (r: MasterEmployeeRow) => (
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <button className="btn btn-outline" type="button" onClick={() => startEditEmployee(r)}>
+                                Edit
+                              </button>
+                              <button
+                                className="btn btn-danger"
+                                type="button"
+                                onClick={() => {
+                                  if (confirm(`Hapus data karyawan ${r.fullName} (${r.employeeId})?`)) {
+                                    deleteEmployeeMutation.mutate(r.employeeId);
+                                  }
+                                }}
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          ),
+                          csvValue: () => "",
+                        },
+                      ]
+                    : []),
                 ]}
               />
             </div>
           </div>
+
+          {editEmployeeId && (
+            <Modal title={`Edit Data Karyawan — NIK ${editEmployeeId}`} onClose={() => setEditEmployeeId(null)} width={640}>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setEditEmployeeError("");
+                  updateEmployeeMutation.mutate();
+                }}
+              >
+                <div className="field-grid">
+                  <div className="field">
+                    <label>Full Name</label>
+                    <input
+                      value={editEmployeeForm.fullName}
+                      onChange={(e) => setEditEmployeeForm({ ...editEmployeeForm, fullName: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Organization</label>
+                    <input
+                      value={editEmployeeForm.organization}
+                      onChange={(e) => setEditEmployeeForm({ ...editEmployeeForm, organization: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Job Position</label>
+                    <input
+                      value={editEmployeeForm.jobPosition}
+                      onChange={(e) => setEditEmployeeForm({ ...editEmployeeForm, jobPosition: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Departemen</label>
+                    <input
+                      value={editEmployeeForm.departemen}
+                      onChange={(e) => setEditEmployeeForm({ ...editEmployeeForm, departemen: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Plant</label>
+                    <input
+                      value={editEmployeeForm.plant}
+                      onChange={(e) => setEditEmployeeForm({ ...editEmployeeForm, plant: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Email</label>
+                    <input
+                      type="email"
+                      value={editEmployeeForm.email}
+                      onChange={(e) => setEditEmployeeForm({ ...editEmployeeForm, email: e.target.value })}
+                    />
+                  </div>
+                </div>
+
+                {editEmployeeError && <p className="error-text">{editEmployeeError}</p>}
+
+                <div style={{ marginTop: 14, display: "flex", gap: 10 }}>
+                  <button className="btn btn-success" type="submit" disabled={updateEmployeeMutation.isPending}>
+                    {updateEmployeeMutation.isPending ? "Menyimpan..." : "Simpan Perubahan"}
+                  </button>
+                  <button className="btn btn-outline" type="button" onClick={() => setEditEmployeeId(null)}>
+                    Batal
+                  </button>
+                </div>
+              </form>
+            </Modal>
+          )}
+
+          {addEmployeeOpen && (
+            <Modal title="Add Karyawan Baru" onClose={() => setAddEmployeeOpen(false)} width={640}>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setAddEmployeeError("");
+                  createEmployeeMutation.mutate();
+                }}
+              >
+                <div className="field-grid">
+                  <div className="field">
+                    <label>Employee ID (NIK)</label>
+                    <input
+                      value={addEmployeeForm.employeeId}
+                      onChange={(e) => setAddEmployeeForm({ ...addEmployeeForm, employeeId: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Full Name</label>
+                    <input
+                      value={addEmployeeForm.fullName}
+                      onChange={(e) => setAddEmployeeForm({ ...addEmployeeForm, fullName: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Organization</label>
+                    <input
+                      value={addEmployeeForm.organization}
+                      onChange={(e) => setAddEmployeeForm({ ...addEmployeeForm, organization: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Job Position</label>
+                    <input
+                      value={addEmployeeForm.jobPosition}
+                      onChange={(e) => setAddEmployeeForm({ ...addEmployeeForm, jobPosition: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Departemen</label>
+                    <input
+                      value={addEmployeeForm.departemen}
+                      onChange={(e) => setAddEmployeeForm({ ...addEmployeeForm, departemen: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Plant</label>
+                    <input
+                      value={addEmployeeForm.plant}
+                      onChange={(e) => setAddEmployeeForm({ ...addEmployeeForm, plant: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Email</label>
+                    <input
+                      type="email"
+                      value={addEmployeeForm.email}
+                      onChange={(e) => setAddEmployeeForm({ ...addEmployeeForm, email: e.target.value })}
+                    />
+                  </div>
+                </div>
+
+                {addEmployeeError && <p className="error-text">{addEmployeeError}</p>}
+
+                <div style={{ marginTop: 14, display: "flex", gap: 10 }}>
+                  <button className="btn btn-success" type="submit" disabled={createEmployeeMutation.isPending}>
+                    {createEmployeeMutation.isPending ? "Menyimpan..." : "Tambah Karyawan"}
+                  </button>
+                  <button className="btn btn-outline" type="button" onClick={() => setAddEmployeeOpen(false)}>
+                    Batal
+                  </button>
+                </div>
+              </form>
+            </Modal>
+          )}
         </>
       )}
 

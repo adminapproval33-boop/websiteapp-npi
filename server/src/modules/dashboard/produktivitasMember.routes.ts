@@ -765,6 +765,217 @@ produktivitasMemberRouter.get(
   })
 );
 
+// ===================== "Output Kerja Admin" (2026-12-08) =====================
+// Sub-panel baru di tab "Tabel All Member & Ranking" (instruksi eksplisit
+// user) -- BEDA dari tabel Ranking Member di atasnya (itu ngitung Output
+// KG/Ltr/Order HASIL PRODUKSI), panel ini ngitung AKTIVITAS ADMINISTRATIF:
+// berapa kali tiap NIK pernah jadi "Input By" (yg submit form) di 6
+// tabel/sumber proses yg py kolom itu, lintas SEMUA tahap SEKALIGUS
+// "Input Manual Produksi" (ProductionOrderManualInput, fitur terpisah dari
+// 6 tahap utama). Filter tanggal pakai `timestamp` (kapan baris itu
+// DISIMPAN), BUKAN `finish`/`start` tahap (beda dari tabel Ranking Member) --
+// krn ini soal "kapan Admin itu kerja input data", bukan "kapan Order-nya
+// selesai diproduksi".
+
+const ADMIN_SOURCE_LABELS = {
+  PREMIX: "Premix",
+  AFTERMIX: "Aftermix",
+  MILLING: "Milling",
+  COLOUR_MATCHING: "Colour Matching",
+  BONGKARAN: "Bongkaran",
+  PACKING: "Packing",
+  MANUAL_INPUT: "Input Manual Produksi",
+} as const;
+type AdminSourceKey = keyof typeof ADMIN_SOURCE_LABELS;
+
+export interface AdminOutputRow {
+  nik: string;
+  fullName: string;
+  departemen: string | null;
+  totalEntries: number;
+  byStage: { stage: string; label: string; count: number }[];
+}
+
+/** `iuPlant` cuma ada di 5 dari 6 sumber -- BongkaranLog TIDAK py kolom itu
+ * (lihat model di schema.prisma), jadi filter Plant-nya HARUS beda sendiri
+ * (cuma `plant`, tanpa OR `iuPlant`) spy tidak error query ke kolom yg tidak
+ * ada. */
+function adminPlantFilter(plant: string | null, hasIuPlant: boolean) {
+  if (!plant) return {};
+  return hasIuPlant ? { OR: [{ plant }, { iuPlant: plant }] } : { plant };
+}
+
+async function buildAdminOutput(f: { from: Date; to: Date; departemen: string | null; plant: string | null }): Promise<AdminOutputRow[]> {
+  const tsWhere = { timestamp: { gte: f.from, lte: f.to } };
+
+  const [prod, premix, aftermix, milling, colour, bongkaran, packing] = await Promise.all([
+    prisma.productionOrderManualInput.findMany({ where: { ...tsWhere, ...adminPlantFilter(f.plant, true) }, select: { inputBy: true } }),
+    prisma.premixAftermixLog.findMany({ where: { section: "PREMIX", ...tsWhere, ...adminPlantFilter(f.plant, true) }, select: { inputBy: true } }),
+    prisma.premixAftermixLog.findMany({ where: { section: "AFTERMIX", ...tsWhere, ...adminPlantFilter(f.plant, true) }, select: { inputBy: true } }),
+    prisma.millingLog.findMany({ where: { ...tsWhere, ...adminPlantFilter(f.plant, true) }, select: { inputBy: true } }),
+    prisma.colourMatchingLog.findMany({ where: { ...tsWhere, ...adminPlantFilter(f.plant, true) }, select: { inputBy: true } }),
+    prisma.bongkaranLog.findMany({ where: { ...tsWhere, ...adminPlantFilter(f.plant, false) }, select: { inputBy: true } }),
+    prisma.packingLog.findMany({ where: { ...tsWhere, ...adminPlantFilter(f.plant, true) }, select: { inputBy: true } }),
+  ]);
+
+  const perNik = new Map<string, Map<AdminSourceKey, number>>();
+  const bump = (source: AdminSourceKey, rows: { inputBy: string }[]) => {
+    for (const r of rows) {
+      const nik = r.inputBy?.trim();
+      if (!nik) continue;
+      const bucket = perNik.get(nik) ?? new Map<AdminSourceKey, number>();
+      bucket.set(source, (bucket.get(source) ?? 0) + 1);
+      perNik.set(nik, bucket);
+    }
+  };
+  bump("MANUAL_INPUT", prod);
+  bump("PREMIX", premix);
+  bump("AFTERMIX", aftermix);
+  bump("MILLING", milling);
+  bump("COLOUR_MATCHING", colour);
+  bump("BONGKARAN", bongkaran);
+  bump("PACKING", packing);
+
+  const niks = Array.from(perNik.keys());
+  const employees = niks.length
+    ? await prisma.masterEmployee.findMany({ where: { employeeId: { in: niks } }, select: { employeeId: true, fullName: true, departemen: true } })
+    : [];
+  const empByNik = new Map(employees.map((e) => [e.employeeId, e]));
+
+  let rows: AdminOutputRow[] = niks.map((nik) => {
+    const bucket = perNik.get(nik)!;
+    const emp = empByNik.get(nik);
+    const byStage = Array.from(bucket.entries())
+      .map(([stage, count]) => ({ stage, label: ADMIN_SOURCE_LABELS[stage], count }))
+      .sort((a, b) => b.count - a.count);
+    const totalEntries = byStage.reduce((sum, s) => sum + s.count, 0);
+    return {
+      nik,
+      fullName: emp?.fullName ?? nik,
+      departemen: emp?.departemen ?? null,
+      totalEntries,
+      byStage,
+    };
+  });
+
+  if (f.departemen) {
+    const want = f.departemen.trim().toLowerCase();
+    rows = rows.filter((r) => (r.departemen ?? "").trim().toLowerCase() === want);
+  }
+
+  rows.sort((a, b) => b.totalEntries - a.totalEntries);
+  return rows;
+}
+
+produktivitasMemberRouter.get(
+  "/produktivitas-member/admin-output",
+  requireMenuView("produktivitasMember"),
+  asyncRoute(async (req: AuthedRequest, res) => {
+    // Khusus Full Access -- SAMA PERSIS alasan "/inactive" di atas: daftar
+    // ini menyebut NIK/nama ADMIN LAIN, bukan cuma data diri sendiri.
+    if (req.auth!.access !== "FULL_ACCESS") {
+      throw new HttpError(403, "Akses ditolak. Fitur ini khusus akun Full Access.");
+    }
+    const { from, to, fromStr, toStr } = resolveRange(req);
+    const departemen = req.query.departemen ? String(req.query.departemen) : null;
+    const plant = req.query.plant ? String(req.query.plant) : null;
+    const rows = await buildAdminOutput({ from, to, departemen, plant });
+    res.json({ success: true, data: { from: fromStr, to: toStr, rows } });
+  })
+);
+
+export interface AdminMonthlySeries {
+  nik: string;
+  fullName: string;
+  values: number[];
+}
+
+/** Tren bulanan "Output Kerja Admin" (2026-12-08, instruksi eksplisit user)
+ * -- SAMA prinsip jendela waktu dgn `buildMonthlyByStage`: FIXED 12 bulan
+ * terakhir (TIDAK ikut filter Dari/Sampai Tanggal di atas), tapi tetap ikut
+ * filter Departemen/Plant. Dibatasi ke `topN` Admin dgn total entri
+ * TERBANYAK pada jendela 12 bulan itu (BUKAN seluruh Admin yg pernah ada --
+ * daftarnya bisa puluhan, 1 kartu per Admin akan bikin grid kebanyakan) --
+ * SAMA pola pembatasan dgn "Top 5"/"Top 6" panel lain di halaman ini. */
+async function buildAdminOutputMonthly(
+  f: { departemen: string | null; plant: string | null },
+  now: Date,
+  topN = 6
+): Promise<{ months: string[]; admins: AdminMonthlySeries[] }> {
+  const wibNow = new Date(now.getTime() + WIB_OFFSET_MS);
+  const monthStartUtc = (offsetFromCurrent: number) => Date.UTC(wibNow.getUTCFullYear(), wibNow.getUTCMonth() - offsetFromCurrent, 1);
+  const months: string[] = [];
+  for (let i = 11; i >= 0; i--) {
+    const d = new Date(monthStartUtc(i));
+    months.push(`${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`);
+  }
+  const from = new Date(monthStartUtc(11) - WIB_OFFSET_MS);
+  const to = now;
+  const tsWhere = { timestamp: { gte: from, lte: to } };
+
+  const [prod, premixAftermix, milling, colour, bongkaran, packing] = await Promise.all([
+    prisma.productionOrderManualInput.findMany({ where: { ...tsWhere, ...adminPlantFilter(f.plant, true) }, select: { inputBy: true, timestamp: true } }),
+    prisma.premixAftermixLog.findMany({ where: { ...tsWhere, ...adminPlantFilter(f.plant, true) }, select: { inputBy: true, timestamp: true } }),
+    prisma.millingLog.findMany({ where: { ...tsWhere, ...adminPlantFilter(f.plant, true) }, select: { inputBy: true, timestamp: true } }),
+    prisma.colourMatchingLog.findMany({ where: { ...tsWhere, ...adminPlantFilter(f.plant, true) }, select: { inputBy: true, timestamp: true } }),
+    prisma.bongkaranLog.findMany({ where: { ...tsWhere, ...adminPlantFilter(f.plant, false) }, select: { inputBy: true, timestamp: true } }),
+    prisma.packingLog.findMany({ where: { ...tsWhere, ...adminPlantFilter(f.plant, true) }, select: { inputBy: true, timestamp: true } }),
+  ]);
+
+  const perNik = new Map<string, Map<string, number>>();
+  const bump = (rows: { inputBy: string; timestamp: Date }[]) => {
+    for (const r of rows) {
+      const nik = r.inputBy?.trim();
+      if (!nik) continue;
+      const monthKey = trendBucketKey(r.timestamp, "month").slice(0, 7);
+      const bucket = perNik.get(nik) ?? new Map<string, number>();
+      bucket.set(monthKey, (bucket.get(monthKey) ?? 0) + 1);
+      perNik.set(nik, bucket);
+    }
+  };
+  bump(prod);
+  bump(premixAftermix);
+  bump(milling);
+  bump(colour);
+  bump(bongkaran);
+  bump(packing);
+
+  const niks = Array.from(perNik.keys());
+  const employees = niks.length
+    ? await prisma.masterEmployee.findMany({ where: { employeeId: { in: niks } }, select: { employeeId: true, fullName: true, departemen: true } })
+    : [];
+  const empByNik = new Map(employees.map((e) => [e.employeeId, e]));
+  const wantDept = f.departemen ? f.departemen.trim().toLowerCase() : null;
+
+  const admins = niks
+    .filter((nik) => !wantDept || (empByNik.get(nik)?.departemen ?? "").trim().toLowerCase() === wantDept)
+    .map((nik) => {
+      const bucket = perNik.get(nik)!;
+      const values = months.map((mk) => bucket.get(mk) ?? 0);
+      const total = values.reduce((a, b) => a + b, 0);
+      return { nik, fullName: empByNik.get(nik)?.fullName ?? nik, values, total };
+    })
+    .sort((a, b) => b.total - a.total)
+    .slice(0, topN)
+    .map(({ nik, fullName, values }) => ({ nik, fullName, values }));
+
+  return { months, admins };
+}
+
+produktivitasMemberRouter.get(
+  "/produktivitas-member/admin-output/monthly",
+  requireMenuView("produktivitasMember"),
+  asyncRoute(async (req: AuthedRequest, res) => {
+    if (req.auth!.access !== "FULL_ACCESS") {
+      throw new HttpError(403, "Akses ditolak. Fitur ini khusus akun Full Access.");
+    }
+    const departemen = req.query.departemen ? String(req.query.departemen) : null;
+    const plant = req.query.plant ? String(req.query.plant) : null;
+    const { months, admins } = await buildAdminOutputMonthly({ departemen, plant }, new Date());
+    res.json({ success: true, data: { months, admins } });
+  })
+);
+
 produktivitasMemberRouter.get(
   "/produktivitas-member/:nik/detail",
   requireMenuView("produktivitasMember"),

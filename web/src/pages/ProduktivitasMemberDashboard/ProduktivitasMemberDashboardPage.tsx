@@ -105,6 +105,20 @@ interface InactiveMember {
   isInputBy: boolean;
 }
 
+interface AdminOutputRow {
+  nik: string;
+  fullName: string;
+  departemen: string | null;
+  totalEntries: number;
+  byStage: { stage: string; label: string; count: number }[];
+}
+
+interface AdminMonthlySeries {
+  nik: string;
+  fullName: string;
+  values: number[];
+}
+
 /** Badge "(S3)"/"(ST1)"/"(Adm)" -- marking member yg PERNAH diinput di
  * kolom SPV, Leader, atau "Input By" di tahap manapun, kapan pun (2026-12-08,
  * instruksi eksplisit user) -- dipakai bareng di kolom Member "Tabel List
@@ -474,6 +488,75 @@ function MonthlyStageBarChart({ months, stage, metricLabel }: { months: string[]
   );
 }
 
+/** Grafik batang "Tren Output Kerja Admin" perbulan (2026-12-08, instruksi
+ * eksplisit user) -- SAMA gaya visual dgn `MonthlyStageBarChart` (kartu
+ * gelap, gridline, bubble nilai), tapi 1 kartu per ADMIN (bukan per tahap) &
+ * warna SATU jenis saja (tidak py pemetaan warna resmi spt Proses Bar). */
+function AdminMonthlyBarChart({ months, admin }: { months: string[]; admin: AdminMonthlySeries }) {
+  const max = Math.max(1, ...admin.values);
+  const color = { from: "#a78bfa", to: "#6d28d9" };
+  const chartHeight = 210;
+  const ticks = [max, max / 2, 0];
+  const fmtTick = (n: number) => n.toLocaleString("id-ID", { maximumFractionDigits: 0 });
+  return (
+    <div className="rounded-2xl p-4" style={{ background: "linear-gradient(180deg, #1c1a3e, #121130)" }}>
+      <div className="mb-1 text-base font-bold text-white">🧑‍💼 {admin.fullName}</div>
+      <div className="mb-4 h-[3px] w-10 rounded-full" style={{ background: `linear-gradient(90deg, ${color.from}, ${color.to})` }} />
+      <div className="flex gap-2">
+        <div className="flex shrink-0 flex-col justify-between text-right text-[9px] font-semibold text-white/40" style={{ height: chartHeight, width: 34 }}>
+          {ticks.map((t, i) => (
+            <span key={i}>{fmtTick(t)}</span>
+          ))}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="relative">
+            <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-col justify-between" style={{ height: chartHeight }}>
+              {ticks.map((_, i) => (
+                <div key={i} className="h-px w-full bg-white/10" />
+              ))}
+            </div>
+            <div className="relative flex items-end gap-1.5" style={{ height: chartHeight }}>
+              {months.map((mk, i) => {
+                const v = admin.values[i] ?? 0;
+                const pct = v > 0 ? Math.max(3, Math.round((v / max) * 100)) : 0;
+                return (
+                  <div
+                    key={mk}
+                    className="flex min-w-0 flex-1 flex-col items-center justify-end gap-1"
+                    style={{ height: "100%" }}
+                    title={`${monthLabel(mk)}: ${v.toLocaleString("id-ID")} entri`}
+                  >
+                    {v > 0 && (
+                      <span className="whitespace-nowrap rounded-full bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-800 shadow">
+                        {v.toLocaleString("id-ID", { maximumFractionDigits: 0 })}
+                      </span>
+                    )}
+                    <div
+                      className="w-full max-w-[22px] rounded-t-md"
+                      style={{ height: `${pct}%`, background: `linear-gradient(180deg, ${color.from}, ${color.to})` }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <div className="mt-1.5 flex gap-1.5">
+            {months.map((mk) => (
+              <span key={mk} className="min-w-0 flex-1 whitespace-nowrap text-center text-[9px] font-semibold text-white/70">
+                {monthLabel(mk)}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="mt-3 flex items-center gap-1.5 text-[10px] text-white/60">
+        <span className="h-2 w-2 rounded-full" style={{ background: color.to }} />
+        Jumlah Entri Diinput
+      </div>
+    </div>
+  );
+}
+
 export default function ProduktivitasMemberDashboardPage() {
   const { user } = useAuth();
   const isFullAccess = user?.access === "FULL_ACCESS";
@@ -559,6 +642,53 @@ export default function ProduktivitasMemberDashboardPage() {
       api
         .get<{ success: boolean; data: { departemen: string | null; count: number; employees: InactiveMember[] } }>(
           `/dashboard/produktivitas-member/inactive?${inactiveParams.toString()}`
+        )
+        .then((r) => r.data),
+    enabled: isFullAccess,
+  });
+
+  // "Output Kerja Admin" (2026-12-08, instruksi eksplisit user) -- BEDA dari
+  // tabel Ranking Member di atas (itu ngitung Output KG/Ltr/Order HASIL
+  // PRODUKSI), panel ini ngitung AKTIVITAS ADMINISTRATIF: berapa kali tiap
+  // NIK pernah jadi "Input By" (yg submit form). Ranking total-nya ikut
+  // filter Dari/Sampai Tanggal & Departemen/Plant yg SAMA dgn tabel Ranking
+  // Member (filter Tahap/Line Produksi TIDAK berlaku krn panel ini memang
+  // merangkum SEMUA sumber sekaligus) -- khusus Full Access, SAMA spt panel
+  // "Member Tanpa Aktivitas".
+  const adminOutputParams = useMemo(() => {
+    const p = new URLSearchParams();
+    p.set("from", from);
+    p.set("to", to);
+    if (departemen) p.set("departemen", departemen);
+    if (plant) p.set("plant", plant);
+    return p;
+  }, [from, to, departemen, plant]);
+
+  const adminOutputQuery = useQuery({
+    queryKey: ["produktivitas-member-admin-output", adminOutputParams.toString()],
+    queryFn: () =>
+      api
+        .get<{ success: boolean; data: { rows: AdminOutputRow[] } }>(`/dashboard/produktivitas-member/admin-output?${adminOutputParams.toString()}`)
+        .then((r) => r.data),
+    enabled: isFullAccess,
+  });
+
+  // Tren bulanan "Output Kerja Admin" -- jendela waktu FIXED 12 bulan
+  // terakhir (SAMA pola dgn "Tren Output Bulanan" per tahap), TIDAK ikut
+  // filter Dari/Sampai Tanggal, tapi tetap ikut Departemen/Plant.
+  const adminOutputMonthlyParams = useMemo(() => {
+    const p = new URLSearchParams();
+    if (departemen) p.set("departemen", departemen);
+    if (plant) p.set("plant", plant);
+    return p;
+  }, [departemen, plant]);
+
+  const adminOutputMonthlyQuery = useQuery({
+    queryKey: ["produktivitas-member-admin-output-monthly", adminOutputMonthlyParams.toString()],
+    queryFn: () =>
+      api
+        .get<{ success: boolean; data: { months: string[]; admins: AdminMonthlySeries[] } }>(
+          `/dashboard/produktivitas-member/admin-output/monthly?${adminOutputMonthlyParams.toString()}`
         )
         .then((r) => r.data),
     enabled: isFullAccess,
@@ -921,6 +1051,61 @@ export default function ProduktivitasMemberDashboardPage() {
       {isFullAccess && (
         <div className="panel">
           <div className="panel-header">
+            📋 Output Kerja Admin{adminOutputQuery.data ? ` (${adminOutputQuery.data.rows.length})` : ""}
+          </div>
+          <div className="panel-body">
+            <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
+              Jumlah baris/form yang pernah diinput ("Input By") tiap orang, lintas SEMUA tahap sekaligus Input Manual
+              Produksi -- BEDA dari tabel Ranking Member di atas (itu ngitung Output KG/Ltr/Order HASIL PRODUKSI, ini
+              ngitung AKTIVITAS ADMINISTRATIF/input data). Ikut filter Dari/Sampai Tanggal & Departemen/Plant yang sama
+              (berdasarkan kapan baris itu disimpan, bukan kapan Order-nya selesai) -- filter Tahap/Line Produksi tidak
+              berlaku di sini.
+            </p>
+            {adminOutputQuery.isLoading ? (
+              <p>Memuat...</p>
+            ) : (
+              <DataTable
+                rowKey={(r: AdminOutputRow) => r.nik}
+                exportFileName="produktivitas-member-admin-output"
+                storageKey="produktivitas-member-admin-output"
+                rows={adminOutputQuery.data?.rows ?? []}
+                freezeFirstColumn
+                columns={[
+                  { key: "fullName", label: "Admin", render: (r) => r.fullName, csvValue: (r) => r.fullName },
+                  { key: "nik", label: "NIK", render: (r) => r.nik, csvValue: (r) => r.nik },
+                  {
+                    key: "totalEntries",
+                    label: "Total Entri",
+                    render: (r) => r.totalEntries.toLocaleString("id-ID"),
+                    csvValue: (r) => r.totalEntries,
+                  },
+                  {
+                    key: "byStage",
+                    label: "Breakdown per Tahap",
+                    render: (r) => (
+                      <div className="flex flex-wrap gap-1">
+                        {r.byStage.map((s) => (
+                          <span
+                            key={s.stage}
+                            className="whitespace-nowrap rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700"
+                          >
+                            {s.label} ({s.count})
+                          </span>
+                        ))}
+                      </div>
+                    ),
+                    csvValue: (r) => r.byStage.map((s) => `${s.label} (${s.count})`).join("; "),
+                  },
+                ]}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {isFullAccess && (
+        <div className="panel">
+          <div className="panel-header">
             🕵️ Member Departemen "Production" Tanpa Aktivitas{inactiveQuery.data ? ` (${inactiveQuery.data.count})` : ""}
           </div>
           <div className="panel-body">
@@ -1069,6 +1254,29 @@ export default function ProduktivitasMemberDashboardPage() {
           )}
         </div>
       </div>
+
+      {isFullAccess && (
+        <div className="panel">
+          <div className="panel-header">📅 Tren Input Bulanan (12 Bulan Terakhir)</div>
+          <div className="panel-body">
+            <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
+              Jumlah entri "Input By" (berdasarkan panel "Output Kerja Admin" di tab "Tabel All Member & Ranking") per
+              bulan, 12 bulan terakhir TERMASUK bulan berjalan -- jendela waktu ini TETAP (tidak ikut filter Dari/Sampai
+              Tanggal di atas), tapi tetap ikut filter Departemen/Plant. Dibatasi ke 6 Admin dengan total entri terbanyak
+              pada jendela ini.
+            </p>
+            {adminOutputMonthlyQuery.isLoading ? (
+              <p>Memuat...</p>
+            ) : (
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+                {(adminOutputMonthlyQuery.data?.admins ?? []).map((a) => (
+                  <AdminMonthlyBarChart key={a.nik} months={adminOutputMonthlyQuery.data?.months ?? []} admin={a} />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       </>
       )}
 

@@ -492,15 +492,34 @@ function MonthlyStageBarChart({ months, stage, metricLabel }: { months: string[]
  * eksplisit user) -- SAMA gaya visual dgn `MonthlyStageBarChart` (kartu
  * gelap, gridline, bubble nilai), tapi 1 kartu per ADMIN (bukan per tahap) &
  * warna SATU jenis saja (tidak py pemetaan warna resmi spt Proses Bar). */
-function AdminMonthlyBarChart({ months, admin }: { months: string[]; admin: AdminMonthlySeries }) {
+/** Medali 🥇🥈🥉 utk 3 peringkat teratas (2026-12-08, instruksi eksplisit
+ * user) -- `rank` 0-indexed, SESUAI urutan tampil array `admins` dari
+ * backend (sudah diurutkan descending by total 12 bulan, lihat
+ * `buildAdminOutputMonthly`), jadi index array = peringkat apa adanya,
+ * tidak perlu dihitung ulang di sini. */
+const ADMIN_RANK_MEDAL = ["🥇", "🥈", "🥉"];
+
+function AdminMonthlyBarChart({ months, admin, rank }: { months: string[]; admin: AdminMonthlySeries; rank: number }) {
   const max = Math.max(1, ...admin.values);
+  const total = admin.values.reduce((sum, v) => sum + v, 0);
   const color = { from: "#a78bfa", to: "#6d28d9" };
   const chartHeight = 210;
   const ticks = [max, max / 2, 0];
   const fmtTick = (n: number) => n.toLocaleString("id-ID", { maximumFractionDigits: 0 });
+  const icon = ADMIN_RANK_MEDAL[rank] ?? "🧑‍💼";
   return (
     <div className="rounded-2xl p-4" style={{ background: "linear-gradient(180deg, #1c1a3e, #121130)" }}>
-      <div className="mb-1 text-base font-bold text-white">🧑‍💼 {admin.fullName}</div>
+      <div className="mb-1 flex items-center justify-between gap-2 text-base font-bold text-white">
+        <span className="truncate">
+          <span className={rank < 3 ? "not-italic" : ""}>{icon}</span> {admin.fullName}
+        </span>
+        <span
+          title="Total entri diinput selama 12 bulan terakhir"
+          className="shrink-0 whitespace-nowrap rounded-full bg-violet-500/20 px-2 py-0.5 text-sm font-bold text-violet-200"
+        >
+          {total.toLocaleString("id-ID")}
+        </span>
+      </div>
       <div className="mb-4 h-[3px] w-10 rounded-full" style={{ background: `linear-gradient(90deg, ${color.from}, ${color.to})` }} />
       <div className="flex gap-2">
         <div className="flex shrink-0 flex-col justify-between text-right text-[9px] font-semibold text-white/40" style={{ height: chartHeight, width: 34 }}>
@@ -1257,7 +1276,7 @@ export default function ProduktivitasMemberDashboardPage() {
 
       {isFullAccess && (
         <div className="panel">
-          <div className="panel-header">📅 Tren Input Bulanan (12 Bulan Terakhir)</div>
+          <div className="panel-header">🏆 Top 6 Input Bulanan terbanyak (12 Bulan Terakhir)</div>
           <div className="panel-body">
             <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 0 }}>
               Jumlah entri "Input By" (berdasarkan panel "Output Kerja Admin" di tab "Tabel All Member & Ranking") per
@@ -1269,8 +1288,8 @@ export default function ProduktivitasMemberDashboardPage() {
               <p>Memuat...</p>
             ) : (
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-                {(adminOutputMonthlyQuery.data?.admins ?? []).map((a) => (
-                  <AdminMonthlyBarChart key={a.nik} months={adminOutputMonthlyQuery.data?.months ?? []} admin={a} />
+                {(adminOutputMonthlyQuery.data?.admins ?? []).map((a, i) => (
+                  <AdminMonthlyBarChart key={a.nik} months={adminOutputMonthlyQuery.data?.months ?? []} admin={a} rank={i} />
                 ))}
               </div>
             )}

@@ -28,6 +28,18 @@ export interface MaintenanceRow {
   remark: string | null;
   inputBy: string;
   status: MaintenanceStatus;
+  department: string | null;
+  iuPlant: string | null;
+  location: string | null;
+  componentSubAsset: string | null;
+  category: string | null;
+  problemTitle: string | null;
+  impact: string | null;
+  failureType: string | null;
+  productionStop: boolean | null;
+  failureStart: string | null;
+  failureMode: string | null;
+  runningHourAtFailure: string | null;
 }
 
 export interface MaintenanceHistoryRow extends MaintenanceRow {
@@ -53,6 +65,18 @@ export const emptyMaintenanceForm = {
   start: "",
   finish: "",
   remark: "",
+  department: "",
+  iuPlant: "",
+  location: "",
+  componentSubAsset: "",
+  category: "",
+  problemTitle: "",
+  impact: "",
+  failureType: "",
+  productionStop: false,
+  failureStart: "",
+  failureMode: "",
+  runningHourAtFailure: "",
 };
 
 export type MaintenanceForm = typeof emptyMaintenanceForm;

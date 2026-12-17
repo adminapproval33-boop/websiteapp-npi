@@ -1,8 +1,10 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../../api/client";
 import EmployeeNameSelect, { isKnownEmployeeName, useEmployeeOptions } from "../../components/EmployeeNameSelect";
+import IuPlantSelect from "../../components/IuPlantSelect";
 import { ExcelBlock, ExcelRow, ExcelField } from "../../components/ExcelGrid";
 import { toDateTimeLocalValue, validateNotFutureDate } from "../../lib/datetime";
 import { useResizableColWidths } from "../../lib/useResizableColWidths";
@@ -18,12 +20,154 @@ const MAINTENANCE_COL_DEFAULT_WIDTHS: Record<string, number> = {
   scheduledDate: 190,
   start: 200,
   finish: 200,
+  department: 180,
+  iuPlant: 160,
+  location: 200,
+  category: 160,
+  componentSubAsset: 200,
+  failureType: 160,
+  productionStop: 140,
+  runningHourAtFailure: 160,
+  failureStart: 200,
+  failureMode: 200,
+  impact: 200,
+  problemTitle: 260,
 };
 
 const MAINTENANCE_COL_ROWS: string[][] = [
   ["codeTanki", "priority", "reportedBy", "technician"],
   ["scheduledDate", "start", "finish"],
+  ["department", "iuPlant", "location", "category"],
+  ["componentSubAsset", "failureType", "productionStop", "runningHourAtFailure"],
+  ["failureStart", "failureMode", "impact"],
 ];
+
+/// 4 pilihan "Category" PERSIS sama dgn dropdown "Category*" di New Request
+/// CMMS lama (2026-12-15, dikonfirmasi langsung oleh user) -- checkbox
+/// "Kategori Masalah" di print preview mencocokkan salah satu dari 3 pilihan
+/// pertama ini scr EXACT MATCH; nilai lain (termasuk pilihan ke-4 ini
+/// sendiri) jatuh ke checkbox "Lain-lain" (lihat printMaintenance.ts). Dulu
+/// (percobaan pertama) field ini pakai daftar generik (Mechanical/Electrical/
+/// dst) yg TIDAK ADA satupun cocok dgn checkbox manapun -- makanya semua
+/// checkbox kosong tak tercentang.
+const MAINTENANCE_CATEGORY_OPTIONS = [
+  "Perbaikan mesin/alat produksi/lingkungan kerja/infrastruktur",
+  "Pembuatan alat baru/infrastruktur baru",
+  "Penggantian sarana mesin/alat produksi/lingkungan kerja",
+  "Lain-lain",
+];
+const MAINTENANCE_FAILURE_TYPE_OPTIONS = ["Breakdown", "Preventive", "Predictive", "Inspection"];
+
+/** Ikon "!" utk label field yg maksudnya tidak langsung jelas, mis. "Running
+ * Hour at Failure" (2026-12-15, instruksi eksplisit user). SENGAJA BUKAN
+ * `title` native (percobaan pertama, 2026-12-15) -- user melaporkan hover/klik
+ * tidak menampilkan apa-apa, krn `title` butuh hover DIAM beberapa detik &
+ * SAMA SEKALI TIDAK merespon klik. Sekarang pakai tooltip custom via portal
+ * (muncul LANGSUNG saat hover ATAU klik, pola dropdown-nya sama dgn
+ * EmployeeNameSelect.tsx) supaya tidak ke-clip oleh `overflow-hidden` milik
+ * `.excel-block`, dan jalan juga di layar sentuh (hover tidak ada di touch). */
+function InfoHint({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const ref = useRef<HTMLSpanElement>(null);
+
+  function show() {
+    const r = ref.current?.getBoundingClientRect();
+    if (r) setPos({ top: r.bottom + 6, left: r.left });
+    setOpen(true);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    function handleClickOutside(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    }
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [open]);
+
+  return (
+    <span
+      ref={ref}
+      role="button"
+      aria-label={`Info: ${text}`}
+      tabIndex={0}
+      onMouseEnter={show}
+      onMouseLeave={() => setOpen(false)}
+      // SENGAJA selalu `show()`, BUKAN toggle buka/tutup (2026-12-15, fix
+      // bug: user hover dulu -> tooltip kebuka via onMouseEnter -> begitu
+      // user KLIK ikonnya, `open` sudah true, jadi toggle-close langsung
+      // menutupnya lagi di gerakan yg sama -- tampak spt "klik tidak
+      // menjelaskan apa-apa"). Nutupnya cukup lewat onMouseLeave (hover
+      // menjauh) atau klik DI LUAR ikon (listener "mousedown" di bawah).
+      onClick={(e) => {
+        e.preventDefault();
+        show();
+      }}
+      style={{
+        // Hit-area SENGAJA lebih besar (20x20) drpd lingkaran yg kelihatan
+        // (14x14 di bawah) -- lingkaran "!" ini kecil, kalau hit-area-nya
+        // dibuat PERSIS sama kecilnya jadi susah diklik presisi (termasuk di
+        // layar sentuh/jari).
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: 20,
+        height: 20,
+        verticalAlign: "middle",
+        cursor: "pointer",
+        marginLeft: 2,
+        position: "relative",
+      }}
+    >
+      <span
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 14,
+          height: 14,
+          borderRadius: "50%",
+          background: "var(--text-muted)",
+          color: "#fff",
+          fontSize: 10,
+          fontWeight: 700,
+          fontStyle: "normal",
+          pointerEvents: "none",
+        }}
+      >
+        !
+      </span>
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            style={{
+              position: "fixed",
+              top: pos.top,
+              left: pos.left,
+              zIndex: 1000,
+              maxWidth: 260,
+              background: "#1e293b",
+              color: "#fff",
+              padding: "8px 10px",
+              borderRadius: 6,
+              fontSize: 11,
+              fontWeight: 400,
+              fontStyle: "normal",
+              textTransform: "none",
+              letterSpacing: "normal",
+              lineHeight: 1.4,
+              boxShadow: "0 8px 20px rgba(0,0,0,0.25)",
+            }}
+          >
+            {text}
+          </div>,
+          document.body
+        )}
+    </span>
+  );
+}
 
 function toDateValue(v: string): string {
   return toDateTimeLocalValue(v).slice(0, 10);
@@ -69,8 +213,22 @@ function toDateValue(v: string): string {
  * (lihat `validateRequiredFields`, dipakai bareng oleh handleSubmit &
  * handlePrint). Kalau Job-nya belum pernah disimpan, No Dok tampil "-" di
  * hasil cetak (baru pasti ada begitu Save berhasil).
+ *
+ * Prop `editId`/`onCloseModal` (2026-12-15, instruksi eksplisit user) --
+ * dipakai saat komponen ini di-render di DALAM `Modal` oleh
+ * MaintenanceSchedulePage.tsx (dobel-klik kartu Job di "Jadwal Pengerjaan"
+ * -> popup format SAMA PERSIS dgn tab ini), SUPAYA tidak perlu pindah tab ke
+ * "Form Input Maintenance". Kalau `editId` prop diisi, dipakai GANTI
+ * `?editId=` dari URL (mode halaman biasa TETAP jalan apa adanya kalau prop
+ * ini tidak diisi). `onCloseModal` menggantikan `navigate()` saat "Batal
+ * Edit" ditekan dlm mode modal (navigate ke URL lain tidak masuk akal kalau
+ * user masih di tab "Jadwal Pengerjaan").
  */
-export default function MaintenanceFormPage() {
+export default function MaintenanceFormPage({
+  editId: editIdProp,
+  onCloseModal,
+}: { editId?: number; onCloseModal?: () => void } = {}) {
+  const isModal = editIdProp != null;
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { data: employees } = useEmployeeOptions();
@@ -90,8 +248,8 @@ export default function MaintenanceFormPage() {
   /** Navigasi panah ala Excel antar ExcelField -- lihat lib/excelGridNav.ts. */
   const gridNav = (key: string) => ({ navKey: key, onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => handleExcelGridKeyNav(e, MAINTENANCE_COL_ROWS) });
 
-  const editId = searchParams.get("editId");
-  const codeTankiParam = searchParams.get("codeTanki");
+  const editId = isModal ? String(editIdProp) : searchParams.get("editId");
+  const codeTankiParam = isModal ? null : searchParams.get("codeTanki");
 
   const editQuery = useQuery({
     queryKey: ["maintenance-edit", editId],
@@ -116,6 +274,18 @@ export default function MaintenanceFormPage() {
         start: toDateTimeLocalValue(row.start),
         finish: toDateTimeLocalValue(row.finish),
         remark: row.remark ?? "",
+        department: row.department ?? "",
+        iuPlant: row.iuPlant ?? "",
+        location: row.location ?? "",
+        componentSubAsset: row.componentSubAsset ?? "",
+        category: row.category ?? "",
+        problemTitle: row.problemTitle ?? "",
+        impact: row.impact ?? "",
+        failureType: row.failureType ?? "",
+        productionStop: row.productionStop ?? false,
+        failureStart: toDateTimeLocalValue(row.failureStart),
+        failureMode: row.failureMode ?? "",
+        runningHourAtFailure: row.runningHourAtFailure ?? "",
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -181,7 +351,8 @@ export default function MaintenanceFormPage() {
     setForm(emptyMaintenanceForm);
     setMessage("");
     setError("");
-    navigate("/maintenance/form");
+    if (onCloseModal) onCloseModal();
+    else navigate("/maintenance/form");
   }
 
   /** Equipment Type/Deskripsi Kerusakan/Pelapor wajib diisi sebelum Save ATAU
@@ -199,7 +370,11 @@ export default function MaintenanceFormPage() {
     }
     // Jadwal Pengerjaan (scheduledDate) SENGAJA TIDAK divalidasi -- itu tanggal
     // rencana/jadwal ke depan, wajar kalau lebih besar dari hari ini.
-    return validateNotFutureDate(form.start, "Tanggal Mulai") ?? validateNotFutureDate(form.finish, "Tanggal Selesai");
+    return (
+      validateNotFutureDate(form.start, "Tanggal Mulai") ??
+      validateNotFutureDate(form.finish, "Tanggal Selesai") ??
+      validateNotFutureDate(form.failureStart, "Failure Start")
+    );
   }
 
   /** Print langsung dari isi form saat ini (tidak perlu Save dulu, tapi field
@@ -225,6 +400,22 @@ export default function MaintenanceFormPage() {
       start: form.start || null,
       finish: form.finish || null,
       remark: form.remark || null,
+      department: form.department || null,
+      iuPlant: form.iuPlant || null,
+      location: form.location || null,
+      componentSubAsset: form.componentSubAsset || null,
+      category: form.category || null,
+      problemTitle: form.problemTitle || null,
+      impact: form.impact || null,
+      failureType: form.failureType || null,
+      productionStop: form.productionStop,
+      failureStart: form.failureStart || null,
+      failureMode: form.failureMode || null,
+      runningHourAtFailure: form.runningHourAtFailure || null,
+      // Logika SAMA PERSIS dgn `computeStatus` di maintenance.routes.ts --
+      // diduplikasi di sini krn print cetak langsung dari isi form, bukan
+      // dari baris tersimpan server.
+      status: form.finish ? "Selesai" : form.start ? "Dikerjakan" : form.scheduledDate ? "Dijadwalkan" : "Pending",
     });
   }
 
@@ -240,9 +431,11 @@ export default function MaintenanceFormPage() {
     saveMutation.mutate();
   }
 
-  return (
-    <div className="panel">
-      <form className="panel-body" onSubmit={handleSubmit}>
+  // Mode modal (dipanggil dari MaintenanceSchedulePage.tsx) TIDAK dibungkus
+  // <div className="panel"> lagi -- Modal pemanggilnya SUDAH py .panel+.panel-body
+  // sendiri (dgn bodyPadding={0}), biar tidak dobel border+shadow+padding.
+  const formEl = (
+    <form className="panel-body" onSubmit={handleSubmit}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
           <div style={{ fontSize: "0.85rem" }}>
             {savedNoDok ? (
@@ -282,7 +475,14 @@ export default function MaintenanceFormPage() {
                 id="maintenance-reported-by"
                 value={form.reportedBy}
                 employeeId={form.reportedByNik}
-                onChange={(v, nik) => setForm({ ...form, reportedBy: v, reportedByNik: nik ?? null })}
+                onChange={(v, nik) => {
+                  // Auto-isi "Department" dari Data Karyawan begitu Pelapor dipilih
+                  // dari dropdown (2026-12-15, ala CMMS yg auto-fill Department dari
+                  // user login) -- tetap bisa diedit manual, BUKAN readonly spt CMMS,
+                  // krn field ini baru (belum tentu Data Karyawan selalu benar/lengkap).
+                  const dept = nik ? employees?.find((e) => e.employeeId === nik)?.departemen ?? null : null;
+                  setForm({ ...form, reportedBy: v, reportedByNik: nik ?? null, department: dept ?? form.department });
+                }}
                 required
               />
             </ExcelField>
@@ -307,7 +507,131 @@ export default function MaintenanceFormPage() {
               <input type="datetime-local" value={form.finish} onChange={(e) => setForm({ ...form, finish: e.target.value })} />
             </ExcelField>
           </ExcelRow>
+
+          {/* Field tambahan ala "Nippon Paint Maintenance CMMS" (2026-12-15,
+              instruksi eksplisit user via AskUserQuestion: "Tambahkan field-field
+              baru juga" -- semua di sini BARU & OPSIONAL, field lama di atas
+              TIDAK diubah sama sekali). */}
+          <ExcelRow>
+            <ExcelField label="Department" widthPx={colWidths.department} onResizeStart={beginResize("department")} {...gridNav("department")}>
+              <input
+                id="maintenance-department"
+                value={form.department}
+                onChange={(e) => setForm({ ...form, department: e.target.value })}
+                placeholder="Otomatis dari Pelapor, bisa diubah"
+              />
+            </ExcelField>
+            <ExcelField label="IU Plant" widthPx={colWidths.iuPlant} onResizeStart={beginResize("iuPlant")} {...gridNav("iuPlant")}>
+              <IuPlantSelect bare id="maintenance-iu-plant" value={form.iuPlant} onChange={(v) => setForm({ ...form, iuPlant: v })} plant="1101" />
+            </ExcelField>
+            <ExcelField label="Detail Location" widthPx={colWidths.location} onResizeStart={beginResize("location")} {...gridNav("location")}>
+              <input
+                id="maintenance-location"
+                value={form.location}
+                onChange={(e) => setForm({ ...form, location: e.target.value })}
+                placeholder="Contoh: IU6 Grinding Area"
+              />
+            </ExcelField>
+            <ExcelField label="Category" widthPx={colWidths.category} onResizeStart={beginResize("category")} {...gridNav("category")}>
+              <select id="maintenance-category" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+                <option value="">Select</option>
+                {MAINTENANCE_CATEGORY_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </ExcelField>
+          </ExcelRow>
+          <ExcelRow>
+            <ExcelField
+              label="Component / Sub Asset"
+              widthPx={colWidths.componentSubAsset}
+              onResizeStart={beginResize("componentSubAsset")}
+              {...gridNav("componentSubAsset")}
+            >
+              <input
+                id="maintenance-component-sub-asset"
+                value={form.componentSubAsset}
+                onChange={(e) => setForm({ ...form, componentSubAsset: e.target.value })}
+                placeholder="Component (optional)"
+              />
+            </ExcelField>
+            <ExcelField label="Work / Failure Type" widthPx={colWidths.failureType} onResizeStart={beginResize("failureType")} {...gridNav("failureType")}>
+              <input
+                id="maintenance-failure-type"
+                list="maintenance-failure-type-options"
+                value={form.failureType}
+                onChange={(e) => setForm({ ...form, failureType: e.target.value })}
+                placeholder="Breakdown"
+              />
+              <datalist id="maintenance-failure-type-options">
+                {MAINTENANCE_FAILURE_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt} />
+                ))}
+              </datalist>
+            </ExcelField>
+            <ExcelField
+              label="Production Stop?"
+              widthPx={colWidths.productionStop}
+              onResizeStart={beginResize("productionStop")}
+              {...gridNav("productionStop")}
+            >
+              <select value={form.productionStop ? "Yes" : "No"} onChange={(e) => setForm({ ...form, productionStop: e.target.value === "Yes" })}>
+                <option value="No">No</option>
+                <option value="Yes">Yes</option>
+              </select>
+            </ExcelField>
+            <ExcelField
+              label={
+                <>
+                  Running Hour at Failure
+                  <InfoHint text="Angka jam operasional (hour meter) mesin ini pada SAAT rusak -- bukan tanggal, tapi total jam mesin sudah menyala sejak awal/servis terakhir. Berguna utk analisa MTBF & jadwal servis berbasis jam pakai. Kosongkan kalau equipment ini tidak punya hour meter." />
+                </>
+              }
+              widthPx={colWidths.runningHourAtFailure}
+              onResizeStart={beginResize("runningHourAtFailure")}
+              {...gridNav("runningHourAtFailure")}
+            >
+              <input
+                id="maintenance-running-hour"
+                value={form.runningHourAtFailure}
+                onChange={(e) => setForm({ ...form, runningHourAtFailure: e.target.value })}
+              />
+            </ExcelField>
+          </ExcelRow>
+          <ExcelRow>
+            <ExcelField label="Failure Start" widthPx={colWidths.failureStart} onResizeStart={beginResize("failureStart")} {...gridNav("failureStart")}>
+              <input type="datetime-local" value={form.failureStart} onChange={(e) => setForm({ ...form, failureStart: e.target.value })} />
+            </ExcelField>
+            <ExcelField label="Failure Mode / Symptom" widthPx={colWidths.failureMode} onResizeStart={beginResize("failureMode")} {...gridNav("failureMode")}>
+              <input
+                id="maintenance-failure-mode"
+                value={form.failureMode}
+                onChange={(e) => setForm({ ...form, failureMode: e.target.value })}
+                placeholder="Leak, vibration, overheat, trip..."
+              />
+            </ExcelField>
+            <ExcelField label="Impact" widthPx={colWidths.impact} onResizeStart={beginResize("impact")} {...gridNav("impact")}>
+              <input
+                id="maintenance-impact"
+                value={form.impact}
+                onChange={(e) => setForm({ ...form, impact: e.target.value })}
+                placeholder="Output, quality, safety, downtime..."
+              />
+            </ExcelField>
+          </ExcelRow>
         </ExcelBlock>
+
+        <div className="field" style={{ marginTop: 14 }}>
+          <label>Problem Title</label>
+          <input
+            id="maintenance-problem-title"
+            value={form.problemTitle}
+            onChange={(e) => setForm({ ...form, problemTitle: e.target.value })}
+            placeholder="Singkat dan spesifik"
+          />
+        </div>
 
         <div className="field" style={{ marginTop: 14 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
@@ -338,6 +662,7 @@ export default function MaintenanceFormPage() {
           )}
         </div>
       </form>
-    </div>
   );
+
+  return isModal ? formEl : <div className="panel">{formEl}</div>;
 }

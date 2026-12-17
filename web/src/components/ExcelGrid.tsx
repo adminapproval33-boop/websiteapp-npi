@@ -35,7 +35,9 @@ export function ExcelField({
   onKeyDown,
   children,
 }: {
-  label: string;
+  /** Biasanya string, tapi boleh ReactNode (mis. label + ikon bantuan "!")
+   * -- lihat "Running Hour at Failure" di MaintenanceFormPage.tsx. */
+  label: ReactNode;
   color?: ExcelColor;
   basis?: number | string;
   /** Lebar tetap dalam px (override `basis`) -- dipakai bareng `onResizeStart` supaya kolom bisa di-drag lebarnya oleh user. */

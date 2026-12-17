@@ -593,6 +593,29 @@ model MaintenanceLog {
   inputBy       String
   attachments   MaintenanceAttachment[]
 
+  /// Field tambahan ala "Nippon Paint Maintenance CMMS" (2026-12-15,
+  /// instruksi eksplisit user: tampilan /maintenance/form disamakan dgn
+  /// sistem CMMS Apps Script lama -- user eksplisit pilih "Tambahkan
+  /// field-field baru juga" lewat AskUserQuestion, BUKAN cuma gaya visual).
+  /// SEMUA opsional supaya baris lama (sebelum revisi ini) & alur lain yg
+  /// belum kirim field ini (MaintenanceQuickModal) tetap valid. Field CMMS yg
+  /// KONSEPNYA SUDAH ADA di kolom existing SENGAJA TIDAK diduplikasi --
+  /// "Requester Name"->reportedBy, "Main Machine/Utility"->codeTanki,
+  /// "Problem Description"->description, "Urgency"->priority, "Photo
+  /// Before"->attachments (lihat komentar MaintenanceFormPage.tsx).
+  department           String?
+  iuPlant              String?
+  location             String?
+  componentSubAsset    String?
+  category             String?
+  problemTitle         String?
+  impact               String?
+  failureType          String?
+  productionStop       Boolean?
+  failureStart         DateTime?
+  failureMode          String?
+  runningHourAtFailure String?
+
   @@index([codeTanki])
   @@map("maintenance_logs")
 }

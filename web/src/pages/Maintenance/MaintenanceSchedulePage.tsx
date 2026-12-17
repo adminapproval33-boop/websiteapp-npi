@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DndContext, DragEndEvent, DragOverlay, DragStartEvent, PointerSensor, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
 import { api } from "../../api/client";
+import Modal from "../../components/Modal";
+import MaintenanceFormPage from "./MaintenanceFormPage";
 import { MAINTENANCE_STATUS_COLOR, MaintenanceRow } from "./types";
 
 const DAY_LABELS = ["SEN", "SEL", "RAB", "KAM", "JUM", "SAB"];
@@ -43,8 +45,12 @@ function PriorityDot({ priority }: { priority: string | null }) {
   return <span style={{ color: "var(--danger)", fontWeight: 700, fontSize: "0.65rem" }}>● URGENT</span>;
 }
 
-/** Chip 1 Job di strip "Belum Dijadwalkan" -- draggable ke kolom hari manapun. */
-function QueueChip({ row }: { row: MaintenanceRow }) {
+/** Chip 1 Job di strip "Belum Dijadwalkan" -- draggable ke kolom hari manapun,
+ * dobel-klik buka popup Form Input Maintenance (2026-12-15, instruksi
+ * eksplisit user) -- `onPointerDown` dari dnd-kit (`listeners`) TIDAK
+ * mencegat `onDoubleClick` (event DOM biasa), jadi aman digabung di elemen
+ * yg sama tanpa saling ganggu. */
+function QueueChip({ row, onOpenEdit }: { row: MaintenanceRow; onOpenEdit: (id: number) => void }) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: `${QUEUE_DRAG_PREFIX}:${row.id}`,
     data: { row },
@@ -54,7 +60,8 @@ function QueueChip({ row }: { row: MaintenanceRow }) {
       ref={setNodeRef}
       {...listeners}
       {...attributes}
-      title={`${row.codeTanki} -- ${row.description} (tarik ke kolom hari utk menjadwalkan)`}
+      onDoubleClick={() => onOpenEdit(row.id)}
+      title={`${row.codeTanki} -- ${row.description} (tarik ke kolom hari utk menjadwalkan, dobel-klik utk buka form lengkap)`}
       style={{
         background: "#fff7ed",
         border: "1px solid #fb923c",
@@ -77,7 +84,11 @@ function QueueChip({ row }: { row: MaintenanceRow }) {
 }
 
 /** Kartu 1 Job yg sudah terjadwal dalam 1 kolom hari -- draggable (pindah
- * hari) + tombol ▲▼ (ubah urutan dalam hari yg sama). */
+ * hari) + tombol ▲▼ (ubah urutan dalam hari yg sama) + ✕ (2026-12-15,
+ * instruksi eksplisit user: "fungsinya sama seperti di menu schedule PWO di
+ * kalender" -- lihat tombol "✕" di WeeklyScheduleCalendar.tsx: Job-nya TIDAK
+ * dihapus dari sistem, cuma jadwalnya dibatalkan & kembali ke strip "Belum
+ * Dijadwalkan"). */
 function ScheduledCard({
   row,
   seqDisplay,
@@ -85,6 +96,8 @@ function ScheduledCard({
   canMoveDown,
   onMoveUp,
   onMoveDown,
+  onOpenEdit,
+  onUnschedule,
 }: {
   row: MaintenanceRow;
   seqDisplay: number;
@@ -92,6 +105,8 @@ function ScheduledCard({
   canMoveDown: boolean;
   onMoveUp: () => void;
   onMoveDown: () => void;
+  onOpenEdit: (id: number) => void;
+  onUnschedule: (id: number) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: `${CARD_DRAG_PREFIX}:${row.id}`,
@@ -102,7 +117,8 @@ function ScheduledCard({
       ref={setNodeRef}
       {...listeners}
       {...attributes}
-      title={`${row.codeTanki} -- ${row.description} (tarik utk pindah hari)`}
+      onDoubleClick={() => onOpenEdit(row.id)}
+      title={`${row.codeTanki} -- ${row.description} (tarik utk pindah hari, dobel-klik utk buka form lengkap)`}
       style={{
         background: "#ede9fe",
         borderLeft: "3px solid #a78bfa",
@@ -144,6 +160,18 @@ function ScheduledCard({
         <div style={{ display: "flex", flexDirection: "column", gap: 1, flex: "0 0 auto" }}>
           <button
             type="button"
+            title="Batalkan jadwal (kembali ke strip Belum Dijadwalkan)"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onUnschedule(row.id);
+            }}
+            style={{ border: "none", background: "none", cursor: "pointer", color: "#5b21b6", fontSize: "0.65rem", lineHeight: 1, padding: 0 }}
+          >
+            ✕
+          </button>
+          <button
+            type="button"
             title="Naikkan urutan"
             disabled={!canMoveUp}
             onPointerDown={(e) => e.stopPropagation()}
@@ -168,7 +196,19 @@ function ScheduledCard({
   );
 }
 
-function DayColumn({ date, rows, onReorder }: { date: Date; rows: MaintenanceRow[]; onReorder: (dateKeyStr: string, ordered: MaintenanceRow[]) => void }) {
+function DayColumn({
+  date,
+  rows,
+  onReorder,
+  onOpenEdit,
+  onUnschedule,
+}: {
+  date: Date;
+  rows: MaintenanceRow[];
+  onReorder: (dateKeyStr: string, ordered: MaintenanceRow[]) => void;
+  onOpenEdit: (id: number) => void;
+  onUnschedule: (id: number) => void;
+}) {
   const { setNodeRef, isOver } = useDroppable({ id: `${DAY_DROP_PREFIX}:${dateKey(date)}` });
   const isToday = isSameDay(date, new Date());
   const sorted = useMemo(() => [...rows].sort((a, b) => a.sequence - b.sequence), [rows]);
@@ -197,6 +237,8 @@ function DayColumn({ date, rows, onReorder }: { date: Date; rows: MaintenanceRow
             canMoveDown={idx < sorted.length - 1}
             onMoveUp={() => moveBy(idx, -1)}
             onMoveDown={() => moveBy(idx, 1)}
+            onOpenEdit={onOpenEdit}
+            onUnschedule={onUnschedule}
           />
         ))}
         {sorted.length === 0 && <div style={{ fontSize: "0.7rem", color: "var(--text-muted)", textAlign: "center", marginTop: 12 }}>-</div>}
@@ -219,24 +261,45 @@ function DayColumn({ date, rows, onReorder }: { date: Date; rows: MaintenanceRow
  * Job yg sudah "Selesai" (finish terisi) TIDAK muncul lagi di sini sama
  * sekali (lihat GET /maintenance/schedule, where finish:null) -- kalender
  * ini murni utk kerjaan yg masih perlu dijadwalkan/dikerjakan.
+ *
+ * Dobel-klik kartu manapun (QueueChip ATAU ScheduledCard) buka popup berisi
+ * `MaintenanceFormPage` APA ADANYA dlm mode modal (2026-12-15, instruksi
+ * eksplisit user: "format sama dgn tab Form Input Maintenance") -- lihat prop
+ * `editId`/`onCloseModal` di MaintenanceFormPage.tsx. `bodyPadding={0}` di
+ * Modal krn form-nya sendiri sudah py `.panel-body` (padding) internal.
  */
 export default function MaintenanceSchedulePage() {
   const queryClient = useQueryClient();
   const [weekStart, setWeekStart] = useState(() => getMonday(new Date()));
   const [activeRow, setActiveRow] = useState<MaintenanceRow | null>(null);
+  const [editRowId, setEditRowId] = useState<number | null>(null);
 
   const scheduleQuery = useQuery({
     queryKey: ["maintenance-schedule"],
     queryFn: () => api.get<{ success: boolean; data: MaintenanceRow[] }>("/maintenance/schedule").then((r) => r.data),
   });
 
+  // Begitu tanggal berhasil ditentukan (drop kartu ke kolom hari), LANGSUNG
+  // buka popup Form Input Maintenance utk Job yg sama (2026-12-15, instruksi
+  // eksplisit user: "biar ketika maintenance mau input sesuatu tinggal pacu
+  // datanya saja") -- `onSuccess` (BUKAN langsung saat drop) supaya begitu
+  // modal fetch data Job via GET /maintenance/:id, scheduledDate yg
+  // ditampilkan sudah PASTI yg baru (bukan versi lama sebelum PUT selesai).
   const scheduleMutation = useMutation({
     mutationFn: ({ id, scheduledDate }: { id: number; scheduledDate: string }) => api.put(`/maintenance/${id}/schedule`, { scheduledDate }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["maintenance-schedule"] }),
+    onSuccess: (_res, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["maintenance-schedule"] });
+      setEditRowId(variables.id);
+    },
   });
 
   const reorderMutation = useMutation({
     mutationFn: (payload: { scheduledDate: string; orderedIds: number[] }) => api.put("/maintenance/reorder", payload),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["maintenance-schedule"] }),
+  });
+
+  const unscheduleMutation = useMutation({
+    mutationFn: (id: number) => api.put(`/maintenance/${id}/unschedule`, {}),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["maintenance-schedule"] }),
   });
 
@@ -293,7 +356,7 @@ export default function MaintenanceSchedulePage() {
             <div style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--text-muted)", marginBottom: 6 }}>Belum Dijadwalkan</div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", minHeight: 50, padding: 8, border: "1px dashed var(--border)", borderRadius: 6 }}>
               {queueRows.map((r) => (
-                <QueueChip key={r.id} row={r} />
+                <QueueChip key={r.id} row={r} onOpenEdit={setEditRowId} />
               ))}
               {queueRows.length === 0 && <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>Semua Job sudah dijadwalkan.</span>}
             </div>
@@ -317,7 +380,14 @@ export default function MaintenanceSchedulePage() {
             <div style={{ overflowX: "auto" }}>
               <div style={{ minWidth: 900, display: "grid", gridTemplateColumns: "repeat(6, minmax(150px, 1fr))" }}>
                 {days.map((d) => (
-                  <DayColumn key={dateKey(d)} date={d} rows={rowsByDay.get(dateKey(d)) ?? []} onReorder={handleReorder} />
+                  <DayColumn
+                    key={dateKey(d)}
+                    date={d}
+                    rows={rowsByDay.get(dateKey(d)) ?? []}
+                    onReorder={handleReorder}
+                    onOpenEdit={setEditRowId}
+                    onUnschedule={(id) => unscheduleMutation.mutate(id)}
+                  />
                 ))}
               </div>
             </div>
@@ -333,6 +403,12 @@ export default function MaintenanceSchedulePage() {
           </DragOverlay>
         </DndContext>
       </div>
+
+      {editRowId != null && (
+        <Modal title="Form Input Maintenance" onClose={() => setEditRowId(null)} width={960} closeOnBackdropClick={false} bodyPadding={0}>
+          <MaintenanceFormPage editId={editRowId} onCloseModal={() => setEditRowId(null)} />
+        </Modal>
+      )}
     </div>
   );
 }

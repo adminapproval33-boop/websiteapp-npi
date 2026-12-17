@@ -32,6 +32,25 @@ const optionalDate = z
   .union([z.literal(""), z.null(), z.undefined(), z.coerce.date()])
   .transform((v) => (v ? v : null));
 
+/// Field tambahan ala CMMS (2026-12-15, instruksi eksplisit user, lihat
+/// komentar model MaintenanceLog di schema.prisma) -- SEMUA opsional, sama
+/// semangat dgn field lama yg sudah opsional di schema ini.
+const optionalText = z.string().trim().optional().nullable();
+const cmmsExtraFields = {
+  department: optionalText,
+  iuPlant: optionalText,
+  location: optionalText,
+  componentSubAsset: optionalText,
+  category: optionalText,
+  problemTitle: optionalText,
+  impact: optionalText,
+  failureType: optionalText,
+  productionStop: z.boolean().optional().nullable(),
+  failureStart: notFutureDate(optionalDate, "Failure Start"),
+  failureMode: optionalText,
+  runningHourAtFailure: optionalText,
+};
+
 const saveSchema = z
   .object({
     codeTanki: z.string().trim().min(1, "Equipment Type wajib diisi."),
@@ -47,6 +66,7 @@ const saveSchema = z
     start: notFutureDate(optionalDate, "Tanggal Mulai"),
     finish: notFutureDate(optionalDate, "Tanggal Selesai"),
     remark: z.string().optional(),
+    ...cmmsExtraFields,
   })
   .superRefine((data, ctx) => {
     // Cascading INTERNAL ke form ini sendiri (BUKAN dependensi ke proses/tim
@@ -234,6 +254,25 @@ maintenanceRouter.put(
     const sequence = (maxSeq._max.sequence ?? -1) + 1;
     const updated = await prisma.maintenanceLog.update({ where: { id }, data: { scheduledDate: parsed.data.scheduledDate, sequence } });
     res.json({ success: true, message: "Jadwal berhasil disimpan.", data: updated });
+  })
+);
+
+/// Tombol "✕" di kartu "Jadwal Pengerjaan" (2026-12-15, instruksi eksplisit
+/// user: "fungsinya sama seperti di menu schedule PWO di kalender") -- SAMA
+/// SEMANGAT dgn "✕" di WeeklyScheduleCalendar.tsx: Job-nya TIDAK dihapus dari
+/// sistem, cuma scheduledDate di-null-kan lagi supaya balik ke strip "Belum
+/// Dijadwalkan" (otomatis muncul lagi di situ krn GET /schedule query-nya
+/// `where: { finish: null }` tanpa syarat scheduledDate).
+maintenanceRouter.put(
+  "/:id/unschedule",
+  requireWrite,
+  requireMenuInput("maintenance"),
+  asyncRoute(async (req, res) => {
+    const id = Number(req.params.id);
+    const existing = await prisma.maintenanceLog.findUnique({ where: { id } });
+    if (!existing) throw new HttpError(404, "Data Maintenance tidak ditemukan.");
+    const updated = await prisma.maintenanceLog.update({ where: { id }, data: { scheduledDate: null, sequence: 0 } });
+    res.json({ success: true, message: "Jadwal berhasil dibatalkan.", data: updated });
   })
 );
 

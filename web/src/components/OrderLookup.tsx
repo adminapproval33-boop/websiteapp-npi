@@ -24,6 +24,17 @@ export interface OrderRefData {
   /// Wajib/Tidak saat Order Type-nya RF01/RF02 (2026-08-03, instruksi eksplisit user). Optional (bukan semua
   /// pemanggil OrderLookup.onFound peduli field ini, mis. loadIntoInput di halaman lain yg bikin objek manual).
   orderType?: string | null;
+  /// Kolom "% GR" di Referensi Order/PO (SAP-COOISPI) -- backend (GET
+  /// /master-data/orders/:order & /orders/by-batch/:batch) SUDAH mengembalikan
+  /// baris MasterOrder APA ADANYA (tanpa `select`), jadi field ini SELALU ikut
+  /// terbawa walau baru dideklarasikan di sini (2026-12-17, instruksi eksplisit
+  /// user: popup "Booking Tanki" perlu cek %GR>95/Teco SEBELUM booking --
+  /// konvensi parsing & ambang ">95" SAMA PERSIS dgn isActuallyDone di
+  /// ProductionOrderDashboardPage.tsx & isBookingRowReleased di server
+  /// lib/tankBooking.ts, JANGAN diubah salah satu tanpa yg lain). Optional
+  /// sama pola dgn `orderType` -- pemanggil yg bikin objek manual tidak wajib
+  /// mengisinya.
+  pctGR?: string | null;
 }
 
 /** Sel kosong di source SAP-COOISPI (setelah diproses macro Excel/VBA) sering

@@ -176,6 +176,20 @@ function buildQueueDragId(order: string): string {
   return `queue:${order}`;
 }
 
+/** %GR>95% (termasuk sentinel Teco/cancel SAP, %GR persis 9999%) -- SAMA
+ * PERSIS ambang & parsing `isActuallyDone` di ProductionOrderDashboardPage.tsx
+ * & `isBookingRowReleased` di server lib/tankBooking.ts (JANGAN diubah salah
+ * satu tanpa yg lain). Dipakai popup "Booking Tanki" (2026-12-17, instruksi
+ * eksplisit user -- laporan nyata Code Tanki TA.01800.052 tidak bisa dibooking
+ * krn Order yg diketik ternyata %GR-nya sudah >95%/Teco, tapi sebelumnya tidak
+ * ada pemberitahuan apapun -- booking-nya langsung gugur begitu disimpan,
+ * tampak spt "tidak bisa dibooking" tanpa penjelasan). */
+function isOrderDoneOrTeco(pctGR: string | null | undefined): boolean {
+  if (!pctGR) return false;
+  const n = Number(pctGR.replace(/[^0-9.-]/g, ""));
+  return Number.isFinite(n) && n > 95;
+}
+
 function DraggableQueueChip({
   row,
   selected,
@@ -376,6 +390,13 @@ export default function PremixAftermixPage({
    * lain spt "Input Premix"/"Input Aftermix" yg tidak terkait status jadwal). */
   const scheduledOrders = useMemo(() => new Set((pwoScheduleQuery.data ?? []).map((e) => e.order)), [pwoScheduleQuery.data]);
 
+  // Dipindah ke sini (2026-12-17, dari dekat `manualScheduleForm` di bawah) --
+  // `bookingListAllQuery` tepat di bawah ini butuh flag ini utk `enabled`,
+  // JADI HARUS dideklarasikan SEBELUM query itu (urutan eksekusi top-to-bottom
+  // dlm 1 render, bukan cuma soal urutan Hook) -- lihat komentar lengkap
+  // "+Input Manual Schedule" di dekat `manualScheduleForm`.
+  const [manualScheduleOpen, setManualScheduleOpen] = useState(false);
+
   // Semua booking AKTIF section ini (2026-11-10, instruksi eksplisit user) --
   // `order` dikosongkan di GET /booking supaya server mengembalikan booking
   // SEMUA Order (bukan cuma 1), dipakai bangun peta Order -> Code Tanki utk
@@ -388,7 +409,13 @@ export default function PremixAftermixPage({
       api
         .get<{ success: boolean; data: { order: string; codeTanki: string }[] }>(`/tank-manual-input/booking?section=${section}`)
         .then((r) => r.data),
-    enabled: !embedded && queueView === "calendar",
+    // `|| manualScheduleOpen` (2026-12-17, instruksi eksplisit user) -- dulu
+    // cuma di-fetch pas Kalender kebuka, SEKARANG ikut di-fetch begitu popup
+    // "+Booking Tanki" kebuka jg, supaya tombol "Batal Booking" di popup itu
+    // bisa langsung tahu Code Tanki yg sedang diketik itu sudah dibooking
+    // Order apa TANPA perlu nunggu user klik Simpan dulu (lihat
+    // `conflictingOrderForTypedTank` di bawah).
+    enabled: !embedded && (queueView === "calendar" || manualScheduleOpen),
   });
   const tankByOrder = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -446,7 +473,6 @@ export default function PremixAftermixPage({
    * ini kedapatan di Master Data, Code Tanki/Today-ATP otomatis ikut muncul
    * (live-join by Order, lihat GET /pwo-schedule) tanpa langkah tambahan.
    */
-  const [manualScheduleOpen, setManualScheduleOpen] = useState(false);
   const [manualScheduleForm, setManualScheduleForm] = useState({
     order: "",
     materialNumber: "",
@@ -474,6 +500,14 @@ export default function PremixAftermixPage({
    * tampilkan pemberitahuan supaya user isi manual Material Number/Batch/
    * Material Description, bukan cuma diam2 membiarkan field itu kosong. */
   const [manualScheduleOrderNotFound, setManualScheduleOrderNotFound] = useState(false);
+  /** Popup pemberitahuan "Order ini %GR>95%/Teco, tidak bisa dibooking"
+   * (2026-12-17, instruksi eksplisit user) -- diisi nomor Order & %GR mentah
+   * (utk ditampilkan apa adanya) begitu `isOrderDoneOrTeco` true di `onFound`
+   * OrderLookup popup ini; null = popup tidak tampil. Order field DIKOSONGKAN
+   * lagi begitu popup ini muncul (lihat onFound di bawah) -- "tidak bisa
+   * dibooking" brarti Order itu BENAR2 ditolak, bukan cuma diperingatkan tapi
+   * tetap bisa lanjut spt `manualScheduleConflict`. */
+  const [manualScheduleOrderDone, setManualScheduleOrderDone] = useState<{ order: string; pctGR: string } | null>(null);
   /** "Booked By" popup Booking Tanki -- sama persis logic bookedByLabel di
    * BookingEditModal.tsx (nama user yg login SEKARANG, krn booking ini pasti
    * baru dibuat, bukan diedit). */
@@ -487,6 +521,22 @@ export default function PremixAftermixPage({
    * LOOKUP dari kolom "Location / Plant" Master Data Tanki berdasarkan Code
    * Tanki yg sedang diisi, BUKAN pilihan manual lagi. */
   const manualScheduleIuPlant = tankLocationPlantMap?.get(manualScheduleForm.codeTanki.trim()) ?? "";
+
+  /** Order yg SEDANG aktif membooking Code Tanki yg lagi diketik di popup
+   * "+Booking Tanki" (2026-12-17, instruksi eksplisit user: tombol "Batal
+   * Booking" harus SELALU tampil di popup, bukan cuma muncul begitu
+   * peringatan 409 sudah terjadi) -- null kalau Code Tanki kosong/belum
+   * dibooking siapa pun/cuma dibooking Order yg sedang diisi sendiri (bukan
+   * konflik beneran). Dibangun dari `bookingListAllQuery` yg SEKARANG ikut
+   * di-fetch begitu popup ini kebuka (lihat `enabled` di atas) -- jadi tombol
+   * "Batal Booking" di baris tombol utama popup sudah tahu APA yg mau
+   * dibatalkan TANPA perlu menunggu klik Simpan & respons 409 dulu. */
+  const conflictingOrderForTypedTank = useMemo(() => {
+    const code = manualScheduleForm.codeTanki.trim();
+    if (!code) return null;
+    const match = (bookingListAllQuery.data ?? []).find((b) => b.codeTanki === code && b.order !== manualScheduleForm.order.trim());
+    return match?.order ?? null;
+  }, [bookingListAllQuery.data, manualScheduleForm.codeTanki, manualScheduleForm.order]);
 
   /** Validasi semua field WAJIB diisi sblm Save (2026-11-16, instruksi
    * eksplisit user) -- dicek saat klik tombol, BUKAN cuma disable tombolnya
@@ -513,6 +563,31 @@ export default function PremixAftermixPage({
    * user mentok tidak bisa booking sama sekali walau memang sengaja mau
    * numpuk booking di tanki yg sama). Sama pola dgn BookingEditModal.tsx. */
   const [manualScheduleConflict, setManualScheduleConflict] = useState<{ order: string; plannedStart: string | null } | null>(null);
+
+  /** Tombol "Batal Booking" (2026-12-17, instruksi eksplisit user -- REVISI:
+   * SEKARANG SELALU tampil di baris tombol utama popup, BUKAN cuma muncul
+   * begitu peringatan konflik (409) sudah terjadi lebih dulu) -- membatalkan
+   * booking Order LAIN yg masih aktif di Code Tanki yg sedang diisi (reuse
+   * POST /booking/cancel, endpoint yg sama dgn tombol "Batalkan" di
+   * MaterialFlowPanel.tsx), BUKAN sekadar menutup peringatan. Terima `order`
+   * eksplisit (BUKAN cuma baca manualScheduleConflict) spy bisa dipanggil DUA
+   * jalur: (a) reaktif dari peringatan konflik begitu Simpan ditolak 409, (b)
+   * proaktif dari tombol utama begitu codeTanki yg diketik SUDAH KETAHUAN
+   * sedang dibooking Order lain (lihat `conflictingOrderForTypedTank` di
+   * bawah, dibangun dari `bookingListAllQuery` yg SEKARANG ikut di-fetch
+   * begitu modal ini kebuka, bukan cuma pas Kalender kebuka). Begitu berhasil,
+   * konflik otomatis hilang & booking yg SEDANG diisi langsung disubmit ulang
+   * (user tidak perlu klik "Simpan Perubahan" 2x). */
+  const cancelConflictBookingMutation = useMutation({
+    mutationFn: (order: string) => api.post("/tank-manual-input/booking/cancel", { order, codeTanki: manualScheduleForm.codeTanki.trim() }),
+    onSuccess: () => {
+      setManualScheduleConflict(null);
+      queryClient.invalidateQueries({ queryKey: ["tank-status"] });
+      queryClient.invalidateQueries({ queryKey: ["tank-booking-list-all", section] });
+      manualScheduleMutation.mutate(false);
+    },
+    onError: (err) => setManualScheduleError(err instanceof ApiError ? err.message : "Gagal membatalkan booking tanki yg lama."),
+  });
 
   const manualScheduleMutation = useMutation({
     mutationFn: (force?: boolean) => {
@@ -1857,6 +1932,24 @@ export default function PremixAftermixPage({
                   }}
                   onFound={(data) => {
                     setManualScheduleOrderNotFound(false);
+                    // %GR>95%/Teco (2026-12-17, instruksi eksplisit user) --
+                    // Order ini TIDAK BISA dibooking sama sekali (bukan cuma
+                    // peringatan spt manualScheduleConflict): kosongkan lagi
+                    // field Order & turunannya, tampilkan popup, JANGAN isi
+                    // Material Number/dst-nya.
+                    if (isOrderDoneOrTeco(data.pctGR)) {
+                      setManualScheduleOrderDone({ order: data.order, pctGR: data.pctGR ?? "" });
+                      setManualScheduleForm((f) => ({
+                        ...f,
+                        order: "",
+                        materialNumber: "",
+                        batch: "",
+                        materialDescription: "",
+                        orderQty: "",
+                        plant: "",
+                      }));
+                      return;
+                    }
                     setManualScheduleForm((f) => ({
                       ...f,
                       materialNumber: data.materialNumber ?? "",
@@ -2002,9 +2095,51 @@ export default function PremixAftermixPage({
               </div>
             </div>
           )}
-          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
-            <button className="btn" type="button" disabled={manualScheduleMutation.isPending} onClick={handleManualScheduleSave}>
-              {manualScheduleMutation.isPending ? "Menyimpan..." : "Simpan Perubahan"}
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
+            {/* "Batal Booking" (2026-12-17, instruksi eksplisit user: tombol ini
+                HARUS selalu tampil di popup-nya sendiri, BUKAN cuma muncul
+                begitu peringatan konflik sudah terjadi) -- disabled selama
+                Code Tanki yg diketik belum ketahuan sedang dibooking Order
+                lain (`conflictingOrderForTypedTank`, lihat komentar di atas).
+                Begitu diklik: batalkan booking Order lain itu lewat POST
+                /booking/cancel, lalu otomatis coba simpan ulang booking yg
+                sedang diisi (lihat cancelConflictBookingMutation di atas). */}
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={!conflictingOrderForTypedTank || cancelConflictBookingMutation.isPending}
+              title={
+                conflictingOrderForTypedTank
+                  ? `Batalkan booking Order ${conflictingOrderForTypedTank} di Code Tanki ini`
+                  : "Tidak ada booking Order lain yg aktif di Code Tanki ini"
+              }
+              onClick={() => conflictingOrderForTypedTank && cancelConflictBookingMutation.mutate(conflictingOrderForTypedTank)}
+            >
+              {cancelConflictBookingMutation.isPending ? "Membatalkan..." : "Batal Booking"}
+            </button>
+            <button className="btn btn-success" type="button" disabled={manualScheduleMutation.isPending} onClick={handleManualScheduleSave}>
+              {manualScheduleMutation.isPending ? "Menyimpan..." : "Simpan Booking"}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* Popup pemberitahuan "Order %GR>95%/Teco, tidak bisa dibooking"
+          (2026-12-17, instruksi eksplisit user) -- lihat komentar
+          `manualScheduleOrderDone` & `isOrderDoneOrTeco` di atas. Modal TERPISAH
+          (bukan banner inline spt manualScheduleConflict/manualScheduleOrderNotFound)
+          krn ini hard-stop yg wajib disadari user, bukan sekadar info sambil lalu. */}
+      {manualScheduleOrderDone && (
+        <Modal title="Order Tidak Bisa Dibooking" onClose={() => setManualScheduleOrderDone(null)} width={460}>
+          <p style={{ margin: 0 }}>
+            Order <strong>{manualScheduleOrderDone.order}</strong> yang Anda masukkan %GR-nya sudah{" "}
+            <strong>{manualScheduleOrderDone.pctGR}</strong> (lebih dari 95%, atau sudah berstatus <strong>Teco</strong> di SAP) --
+            Order ini dianggap sudah selesai, sehingga tidak bisa dibooking lagi. Periksa kembali nomor Order-nya, atau
+            gunakan Order lain.
+          </p>
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}>
+            <button type="button" className="btn" onClick={() => setManualScheduleOrderDone(null)}>
+              Mengerti
             </button>
           </div>
         </Modal>

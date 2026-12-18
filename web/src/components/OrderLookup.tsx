@@ -28,10 +28,11 @@ export interface OrderRefData {
   /// /master-data/orders/:order & /orders/by-batch/:batch) SUDAH mengembalikan
   /// baris MasterOrder APA ADANYA (tanpa `select`), jadi field ini SELALU ikut
   /// terbawa walau baru dideklarasikan di sini (2026-12-17, instruksi eksplisit
-  /// user: popup "Booking Tanki" perlu cek %GR>95/Teco SEBELUM booking --
-  /// konvensi parsing & ambang ">95" SAMA PERSIS dgn isActuallyDone di
-  /// ProductionOrderDashboardPage.tsx & isBookingRowReleased di server
-  /// lib/tankBooking.ts, JANGAN diubah salah satu tanpa yg lain). Optional
+  /// user: popup "Booking Tanki" perlu cek %GR>80/Teco SEBELUM booking --
+  /// konvensi parsing & ambang ">80" (direvisi dari >95, 2026-12-18) SAMA
+  /// PERSIS dgn isActuallyDone di ProductionOrderDashboardPage.tsx &
+  /// DONE_PCT_GR_THRESHOLD di server lib/pctGr.ts/lib/tankBooking.ts, JANGAN
+  /// diubah salah satu tanpa yg lain). Optional
   /// sama pola dgn `orderType` -- pemanggil yg bikin objek manual tidak wajib
   /// mengisinya.
   pctGR?: string | null;

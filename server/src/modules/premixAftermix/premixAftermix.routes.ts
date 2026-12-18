@@ -11,7 +11,7 @@ import { sanitizeNik, sanitizeMembers } from "../../lib/employeeNik";
 import { isValidTankCode } from "../../lib/tankCode";
 import { notFutureDate } from "../../lib/dateValidation";
 import { parseQtyNumber } from "../../lib/qty";
-import { parsePctGR } from "../../lib/pctGr";
+import { parsePctGR, DONE_PCT_GR_THRESHOLD } from "../../lib/pctGr";
 
 export const premixAftermixRouter = Router();
 premixAftermixRouter.use(requireAuth);
@@ -726,7 +726,7 @@ async function getOrdersWithRealInput(section: "PREMIX" | "AFTERMIX", orders: st
   const done = new Set(Array.from(latestStartedByOrder.entries()).filter(([, started]) => started).map(([order]) => order));
   for (const m of masterOrders) {
     const pctGRValue = parsePctGR(m.pctGR);
-    if (pctGRValue !== null && pctGRValue > 95) done.add(m.order);
+    if (pctGRValue !== null && pctGRValue > DONE_PCT_GR_THRESHOLD) done.add(m.order);
   }
   return done;
 }

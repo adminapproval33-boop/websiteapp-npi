@@ -176,18 +176,22 @@ function buildQueueDragId(order: string): string {
   return `queue:${order}`;
 }
 
-/** %GR>95% (termasuk sentinel Teco/cancel SAP, %GR persis 9999%) -- SAMA
+/** %GR>80% (termasuk sentinel Teco/cancel SAP, %GR persis 9999%) -- SAMA
  * PERSIS ambang & parsing `isActuallyDone` di ProductionOrderDashboardPage.tsx
- * & `isBookingRowReleased` di server lib/tankBooking.ts (JANGAN diubah salah
- * satu tanpa yg lain). Dipakai popup "Booking Tanki" (2026-12-17, instruksi
- * eksplisit user -- laporan nyata Code Tanki TA.01800.052 tidak bisa dibooking
- * krn Order yg diketik ternyata %GR-nya sudah >95%/Teco, tapi sebelumnya tidak
- * ada pemberitahuan apapun -- booking-nya langsung gugur begitu disimpan,
- * tampak spt "tidak bisa dibooking" tanpa penjelasan). */
+ * & `DONE_PCT_GR_THRESHOLD` di server lib/pctGr.ts/lib/tankBooking.ts (JANGAN
+ * diubah salah satu tanpa yg lain -- server & web beda package, jadi ambang
+ * ini DIDUPLIKASI manual di sini, bukan di-import). Dipakai popup "Booking
+ * Tanki" (2026-12-17, instruksi eksplisit user -- laporan nyata Code Tanki
+ * TA.01800.052 tidak bisa dibooking krn Order yg diketik ternyata %GR-nya
+ * sudah >95%/Teco, tapi sebelumnya tidak ada pemberitahuan apapun --
+ * booking-nya langsung gugur begitu disimpan, tampak spt "tidak bisa
+ * dibooking" tanpa penjelasan). Ambang direvisi dari >95% ke >80%
+ * (2026-12-18, instruksi eksplisit user -- kesepakatan grup WhatsApp "Tank
+ * Booking System - PBI": GR>80% tanki langsung dianggap kosong). */
 function isOrderDoneOrTeco(pctGR: string | null | undefined): boolean {
   if (!pctGR) return false;
   const n = Number(pctGR.replace(/[^0-9.-]/g, ""));
-  return Number.isFinite(n) && n > 95;
+  return Number.isFinite(n) && n > 80;
 }
 
 function DraggableQueueChip({

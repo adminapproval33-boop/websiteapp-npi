@@ -130,16 +130,21 @@ const STAGE_COLORS: Record<string, { bg: string; fg: string }> = {
 const STAGE_SEQUENCE = ["Premix", "Milling", "Aftermix", "Colour Matching", "QC", "Approval", "Packing"] as const;
 
 /** Order "Belum Proses" (timestamp epoch, lihat kolom "Long Time Proses" di
- * bawah) tapi ternyata % GR-nya sudah >95% ATAU Production Actions-nya sudah
+ * bawah) tapi ternyata % GR-nya sudah >80% ATAU Production Actions-nya sudah
  * "Done" -- berarti Order itu SUDAH selesai (data GR/Done-nya datang dari
  * Master Data SAP, bukan dari histori 7 tahap produksi di app ini), bukan
  * "belum mulai sama sekali". Kasus spesifik ini ditampilkan "0 Hari Kerja",
- * bukan "Belum Proses" (2026-11-03, instruksi eksplisit user). */
+ * bukan "Belum Proses" (2026-11-03, instruksi eksplisit user). Ambang
+ * direvisi dari >95% ke >80% (2026-12-18, instruksi eksplisit user --
+ * kesepakatan grup WhatsApp "Tank Booking System - PBI": GR>80% tanki
+ * langsung dianggap kosong -- SAMA PERSIS ambang `DONE_PCT_GR_THRESHOLD` di
+ * server lib/pctGr.ts & `isOrderDoneOrTeco` di PremixAftermixPage.tsx, JANGAN
+ * diubah salah satu tanpa yg lain). */
 function isActuallyDone(r: ProductionOrderRow): boolean {
   if (r.productionActions === "Done") return true;
   if (!r.pctGR) return false;
   const pctGRValue = Number(r.pctGR.replace(/[^0-9.-]/g, ""));
-  return Number.isFinite(pctGRValue) && pctGRValue > 95;
+  return Number.isFinite(pctGRValue) && pctGRValue > 80;
 }
 
 /** Singkatan chip di kolom Proses Bar -- supaya baris gak melebar ke bawah. Nama

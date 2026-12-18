@@ -6,7 +6,7 @@ import { requireAuth, requireWrite, requireMenuView, requireMenuInput, AuthedReq
 import { evaluateSpec } from "../../lib/specEval";
 import { parseQtyNumber } from "../../lib/qty";
 import { parseBookingSection, BookingSection } from "../../lib/tankBooking";
-import { parsePctGR } from "../../lib/pctGr";
+import { parsePctGR, DONE_PCT_GR_THRESHOLD } from "../../lib/pctGr";
 import { isValidTankCode } from "../../lib/tankCode";
 
 export const dashboardRouter = Router();
@@ -1428,12 +1428,13 @@ export async function getProductionOrderRows(search = "", dateFrom?: Date, dateT
       const codeTanki = manualTankOverrideByOrder.get(r.order) ?? (packingRow ? packingRow.codeTanki : r.codeTanki) ?? fallbackTankFor(r.order);
       // Prioritas: %GR=9999% (sentinel TECO, Order ini SUDAH pernah lolos
       // filter di atas jadi PASTI py histori nyata) -> "Teco", baru kalau
-      // bukan itu, %GR>95% -> "Done", baru fallback ke status Packing biasa.
+      // bukan itu, %GR lewat DONE_PCT_GR_THRESHOLD -> "Done", baru fallback
+      // ke status Packing biasa.
       const pctGRValue = parsePctGR(master?.pctGR);
       const productionActions =
         pctGRValue !== null && pctGRValue >= 9999
           ? "Teco"
-          : (pctGRValue ?? 0) > 95
+          : (pctGRValue ?? 0) > DONE_PCT_GR_THRESHOLD
             ? "Done"
             : packingActionsByOrder.get(r.order) ?? null;
       return {
@@ -1615,7 +1616,7 @@ export interface TankStatusInfo {
  * walau Order-nya sendiri belum py entri Packing -- krn %GR tinggi berarti
  * isi tanki itu sendiri sudah nyaris habis diambil/di-deliver.
  */
-export { parsePctGR };
+export { parsePctGR, DONE_PCT_GR_THRESHOLD };
 
 const SAP_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
@@ -2114,7 +2115,7 @@ async function buildTankStatusMap(): Promise<{ tankMap: Map<string, TankStatusIn
   // kosong belakangan".
   function isOrderDone(order: string): boolean {
     const pctGRValue = parsePctGR(pctGRByOrder.get(order));
-    if (pctGRValue !== null && pctGRValue > 95) return true;
+    if (pctGRValue !== null && pctGRValue > DONE_PCT_GR_THRESHOLD) return true;
 
     if (millingTouchedOrders.has(order)) {
       if (millingUnfinishedOrders.has(order)) return false;
@@ -2197,7 +2198,7 @@ async function buildTankStatusMap(): Promise<{ tankMap: Map<string, TankStatusIn
   function productionActionsFor(order: string): string | null {
     const pctGRValue = parsePctGR(pctGRByOrder.get(order));
     if (pctGRValue !== null && pctGRValue >= 9999) return "Teco";
-    if (pctGRValue !== null && pctGRValue > 95) return "Done";
+    if (pctGRValue !== null && pctGRValue > DONE_PCT_GR_THRESHOLD) return "Done";
     return packingActionsByOrder.get(order) ?? null;
   }
 
@@ -2420,6 +2421,13 @@ export interface MesinStatusInfo {
  * SEKALIPUN Finish di baris Milling lupa diisi -- instruksi eksplisit user:
  * kultur administrasi di perusahaan ini tidak tertib, kolom Finish
  * kemungkinan besar akan sering lupa diisi.
+ *
+ * Ambang %GR SENGAJA TETAP >95 di sini, TIDAK ikut turun ke
+ * `DONE_PCT_GR_THRESHOLD` (2026-12-18, instruksi eksplisit user -- lihat
+ * komentar lengkap di pctGr.ts): kesepakatan grup WhatsApp "Tank Booking
+ * System - PBI" soal GR>80% dianggap selesai itu SPESIFIK buat tanki
+ * (sisa 20% Order di tanki cuma packing tanpa label), BUKAN soal mesin
+ * Milling -- jangan disamakan tanpa instruksi terpisah.
  */
 async function buildMesinStatusMap(): Promise<Map<string, MesinStatusInfo>> {
   const [mesinList, millingRows] = await Promise.all([

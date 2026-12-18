@@ -1,6 +1,6 @@
 import { prisma } from "../../lib/prisma";
 import { sendMail } from "../../lib/mailer";
-import { getProductionOrderRows, ProductionOrderRow, parsePctGR } from "../dashboard/dashboard.routes";
+import { getProductionOrderRows, ProductionOrderRow, parsePctGR, DONE_PCT_GR_THRESHOLD } from "../dashboard/dashboard.routes";
 import { buildOrderDelayAlertPptx, StuckOrder } from "./orderDelayAlertSlide";
 import { buildApprovalReportPptx } from "../approval/approvalReportSlide";
 
@@ -129,12 +129,13 @@ export async function runOrderDelayAlertCheck() {
     for (const r of rows) {
       const daysStuck = daysSinceTouch(r.timestamp);
       if (daysStuck < thresholdDays) continue;
-      // Order yg %GR-nya sudah >=95% dianggap selesai di sisi SAP -- jangan
-      // ikut dianggap "macet" lagi di MES walau tahap internalnya belum
-      // ditandai selesai (2026-10-12, instruksi eksplisit user, temuan dari
-      // order 1010165618 yg pctGR 100% tapi stage Milling-nya belum done).
+      // Order yg %GR-nya sudah >=DONE_PCT_GR_THRESHOLD dianggap selesai di
+      // sisi SAP -- jangan ikut dianggap "macet" lagi di MES walau tahap
+      // internalnya belum ditandai selesai (2026-10-12, instruksi eksplisit
+      // user, temuan dari order 1010165618 yg pctGR 100% tapi stage
+      // Milling-nya belum done. Ambang direvisi 2026-12-18, lihat pctGr.ts).
       const pctGRValue = parsePctGR(r.pctGR);
-      if (pctGRValue !== null && pctGRValue >= 95) continue;
+      if (pctGRValue !== null && pctGRValue >= DONE_PCT_GR_THRESHOLD) continue;
       const stage = currentStuckStage(r);
       if (!stage || !STAGE_NOTIFY_FIELD[stage]) continue;
       const list = ordersByStage.get(stage) ?? [];

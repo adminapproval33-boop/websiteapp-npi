@@ -107,16 +107,39 @@ export async function findActiveBookingConflict(codeTanki: string, excludeOrder:
 /** Hapus permanen baris Booking Tanki yg sudah gugur, lintas SEMUA tanki
  * (2026-11-10, instruksi eksplisit user) -- dipanggil berkala oleh
  * `bookingCleanupScheduler`. Idempoten & aman dipanggil berulang kali, cuma
- * menghapus yg memang sudah gugur. Mengembalikan jumlah baris yg dihapus. */
+ * menghapus yg memang sudah gugur. Mengembalikan jumlah baris yg dihapus.
+ *
+ * Ikut hapus kartu Kalender (PwoSchedule) yg nempel ke booking yg baru gugur
+ * ini (2026-12-18, root cause laporan nyata: Order 1070025907 nongol di
+ * Kalender PWO Schedule & Queue TANPA Code Tanki -- booking-nya sudah gugur
+ * krn kondisi (c) `isBookingRowReleased` (tanki-nya sudah dipakai Order LAIN
+ * sesudah booking ini), tapi FUNGSI INI SEBELUMNYA cuma menghapus baris
+ * `tankManualInput`-nya, tidak ikut menghapus `pwoSchedule`-nya -- beda dari
+ * jalur manual "Batal Booking"/✕ yg SUDAH menghapus keduanya sekaligus, lihat
+ * POST /booking/cancel & DELETE /pwo-schedule/:id di tankManualInput.routes.ts
+ * & premixAftermix.routes.ts). Order yg kartunya ikut terhapus di sini
+ * OTOMATIS balik ke "List Antrian" (unscheduled queue, lihat GET
+ * /pwo-schedule) -- BUKAN hilang dari sistem, cuma perlu
+ * dijadwalkan/dibooking ulang. */
 export async function cleanupReleasedBookings(): Promise<number> {
   const bookings = await prisma.tankManualInput.findMany({
     where: { OR: [{ remark: { startsWith: "Booking Premix" } }, { remark: { startsWith: "Booking Aftermix" } }] },
   });
-  const toDelete: string[] = [];
-  for (const b of bookings) {
-    if (await isBookingRowReleased(b)) toDelete.push(b.id);
-  }
+  const toDelete = (await Promise.all(bookings.map(async (b) => ((await isBookingRowReleased(b)) ? b : null)))).filter(
+    (b): b is (typeof bookings)[number] => b !== null
+  );
   if (toDelete.length === 0) return 0;
-  await prisma.tankManualInput.deleteMany({ where: { id: { in: toDelete } } });
+  await prisma.tankManualInput.deleteMany({ where: { id: { in: toDelete.map((b) => b.id) } } });
+
+  const scheduleKeys = new Map<string, { order: string; section: BookingSection }>();
+  for (const b of toDelete) {
+    const section = parseBookingSection(b.remark);
+    if (!section) continue;
+    scheduleKeys.set(`${b.order}:${section}`, { order: b.order, section });
+  }
+  await Promise.all(
+    Array.from(scheduleKeys.values()).map(({ order, section }) => prisma.pwoSchedule.deleteMany({ where: { order, section } }))
+  );
+
   return toDelete.length;
 }

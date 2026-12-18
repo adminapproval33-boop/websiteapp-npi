@@ -5,7 +5,7 @@ import { asyncRoute } from "../../middleware/errorHandler";
 import { requireAuth, requireWrite, requireMenuView, requireMenuInput, AuthedRequest } from "../../middleware/auth";
 import { evaluateSpec } from "../../lib/specEval";
 import { parseQtyNumber } from "../../lib/qty";
-import { parseBookingSection } from "../../lib/tankBooking";
+import { parseBookingSection, BookingSection } from "../../lib/tankBooking";
 import { parsePctGR } from "../../lib/pctGr";
 import { isValidTankCode } from "../../lib/tankCode";
 
@@ -1172,7 +1172,7 @@ export async function getProductionOrderRows(search = "", dateFrom?: Date, dateT
     for (const r of rows) {
       if (!latestByOrder.has(r.order)) latestByOrder.set(r.order, r);
     }
-    const deduped = Array.from(latestByOrder.values());
+    let deduped = Array.from(latestByOrder.values());
 
     /** Code Tanki fallback utk baris "menunggu antrian" (QU - ...) yg SENGAJA
      * `codeTanki: null` (belum ada tanki fisik yg "sedang dipakai" krn tahap
@@ -1186,7 +1186,7 @@ export async function getProductionOrderRows(search = "", dateFrom?: Date, dateT
      * masih mengandung SEMUA touch, baris antrian sendiri otomatis terlewat
      * krn `codeTanki`-nya null). Cuma dipakai kalau nilai aslinya kosong --
      * baris yg SUDAH py Code Tanki sendiri (touch asli) TIDAK disentuh. */
-    const tankStatusMap = await buildTankStatusMap();
+    const { tankMap: tankStatusMap, blockedBookings } = await buildTankStatusMap();
     // Order bisa saja ikut tampil occupant di >1 tank skaligus (mis. booking
     // basi yg belum ter-release, lihat isBookingReleased di buildTankStatusMap)
     // -- kalau itu terjadi, menangkan occupant dgn `since` PALING BARU, bukan
@@ -1203,6 +1203,33 @@ export async function getProductionOrderRows(search = "", dateFrom?: Date, dateT
         currentTankSinceByOrder.set(tank.occupant.order, since);
       }
     }
+
+    // Booking BARU yg ditahan krn tanki tujuannya masih dipegang Order LAIN
+    // yg belum selesai (2026-12-18, instruksi eksplisit user -- lihat
+    // komentar lengkap di interface `BlockedBooking`/buildTankStatusMap):
+    // TETAP tampil DI SINI (Production Order Monitoring) sbg baris antrian
+    // "QU - Booking Tanki" yg menunjukkan tanki yg sudah ditentukan utknya,
+    // walau TIDAK boleh menimpa Dashboard > Tank Monitoring (Order lama
+    // tetap tampil apa adanya di sana). Menang dedupe per-Order HANYA kalau
+    // memang sinyal PALING BARU utk Order itu (sama pola "terbaru menang"
+    // dgn seluruh dashboard ini) -- Order yg sudah py touch proses nyata yg
+    // lebih baru TIDAK tertimpa baris antrian ini.
+    for (const b of blockedBookings) {
+      const existing = latestByOrder.get(b.order);
+      if (existing && existing.timestamp.getTime() >= b.timestamp.getTime()) continue;
+      latestByOrder.set(b.order, {
+        order: b.order,
+        orderQty: null,
+        process: "QU - Booking Tanki",
+        start: null,
+        finish: null,
+        remark: `Menunggu tanki ${b.codeTanki} dikosongkan -- masih dipakai Order ${b.blockedByOrder}`,
+        codeTanki: b.codeTanki,
+        timestamp: b.timestamp,
+      });
+    }
+    deduped = Array.from(latestByOrder.values());
+
     const lastRealTankByOrder = new Map<string, { code: string; ms: number }>();
     for (const r of rows) {
       if (!r.codeTanki) continue;
@@ -1487,6 +1514,32 @@ interface TankTouch {
   moment: Date;
 }
 
+/** Booking Tanki BARU yg GAGAL "menang" slot tampilan Dashboard > Tank
+ * Monitoring krn tanki yg dibooking masih dipegang Order LAIN yg BELUM
+ * selesai (2026-12-18, instruksi eksplisit user -- laporan nyata: Order
+ * 1020057574 lenyap dari Tank Monitoring begitu tanki TA.01800.009-nya
+ * dibooking ulang utk Order 1020059029, PADAHAL Order 1020057574 sendiri
+ * %GR-nya baru 56% & Packing-nya belum Finish -- artinya SECARA DATA belum
+ * selesai, jadi seharusnya tanki itu TIDAK boleh langsung pindah tangan).
+ * Aturan baru: Booking spt ini TIDAK menimpa Tank Monitoring (Order LAMA
+ * tetap tampil apa adanya di sana, lihat buildTankStatusMap), tapi Order
+ * booking BARU ini tetap perlu kelihatan di suatu tempat -- makanya dikirim
+ * balik di sini utk dipakai getProductionOrderRows sbg baris "antrian"
+ * (process "QU - Booking Tanki") menunjukkan tanki yg SUDAH ditentukan
+ * utknya, tinggal menunggu tanki itu benar2 kosong. */
+interface BlockedBooking {
+  order: string;
+  codeTanki: string;
+  section: BookingSection;
+  /** Order LAMA yg masih memegang tanki ini (alasan booking ini ditahan). */
+  blockedByOrder: string;
+  /** Timestamp booking ini dibuat -- dipakai getProductionOrderRows spy baris
+   * "antrian"-nya menang dedupe per-Order kalau memang ini sinyal PALING BARU
+   * utk Order tsb (sama pola "terbaru menang" dgn seluruh dashboard ini). */
+  timestamp: Date;
+  plannedStart: Date | null;
+}
+
 export interface TankStatusInfo {
   code: string;
   taTb: string | null;
@@ -1588,7 +1641,7 @@ export function parseSapDate(raw: string | null | undefined): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-async function buildTankStatusMap(): Promise<Map<string, TankStatusInfo>> {
+async function buildTankStatusMap(): Promise<{ tankMap: Map<string, TankStatusInfo>; blockedBookings: BlockedBooking[] }> {
   const [tanks, premixAftermix, milling, colourMatching, packing, approvals, checkResults, adminQcRowsForTank, tankManualInputs, productionOrderManualInputs] = await Promise.all([
     prisma.masterTank.findMany({ orderBy: { code: "asc" } }),
     prisma.premixAftermixLog.findMany({
@@ -2149,9 +2202,35 @@ async function buildTankStatusMap(): Promise<Map<string, TankStatusInfo>> {
   }
 
   const map = new Map<string, TankStatusInfo>();
+  const blockedBookings: BlockedBooking[] = [];
   for (const tank of tanks) {
     const manual = latestManualByTank.get(tank.code);
-    if (manual) {
+    // Order yg sudah selesai (%GR>95%/Teco/Packing) sudah tersaring lebih
+    // awal (lihat `isOrderDone`/`activeTouches` di atas) -- `touch` di sini
+    // TIDAK PERNAH lagi berasal dari Order yg sudah selesai, jadi cukup "ada
+    // touch atau tidak" (tidak perlu cek %GR/Packing ulang di sini).
+    const touch = latestByTank.get(tank.code);
+    // Booking BARU ke tanki yg Order LAMA-nya (via touch proses asli) masih
+    // AKTIF/belum selesai TIDAK BOLEH menimpa Tank Monitoring (2026-12-18,
+    // instruksi eksplisit user -- lihat komentar lengkap di interface
+    // `BlockedBooking`). HANYA berlaku utk entri Booking (bukan Input Manual
+    // biasa, yg TETAP "menang mutlak" spt sebelumnya -- itu override manual
+    // yg disengaja, beda kasus) & HANYA kalau Order yg bentrok BEDA dari
+    // Order booking ini sendiri (booking ulang Order yg SAMA ke tanki yg
+    // sama bukan konflik).
+    const bookingSection = manual ? parseBookingSection(manual.remark) : null;
+    const blockedByActiveOrder = manual && bookingSection && touch && touch.order !== manual.order ? touch : null;
+    if (blockedByActiveOrder) {
+      blockedBookings.push({
+        order: manual!.order,
+        codeTanki: tank.code,
+        section: bookingSection!,
+        blockedByOrder: blockedByActiveOrder.order,
+        timestamp: manual!.timestamp,
+        plannedStart: manual!.plannedStart,
+      });
+    }
+    if (manual && !blockedByActiveOrder) {
       // Manual MENANG mutlak -- tank ini langsung "Terisi" pakai data manual,
       // tidak perlu cek touch/pctGR/Teco otomatis sama sekali (lihat komentar
       // di atas Promise.all).
@@ -2191,13 +2270,9 @@ async function buildTankStatusMap(): Promise<Map<string, TankStatusInfo>> {
       continue;
     }
 
-    // Order yg sudah selesai (%GR>95%/Teco/Packing) sudah tersaring lebih
-    // awal (lihat `isOrderDone`/`activeTouches` di atas) -- `touch` di sini
-    // TIDAK PERNAH lagi berasal dari Order yg sudah selesai, jadi cukup "ada
-    // touch atau tidak" (tidak perlu cek %GR/Packing ulang di sini). Baris
-    // "Input Manual" di atas TETAP menang mutlak terlepas dari %GR-nya, krn
-    // justru itu fungsinya (lihat komentar di branch `manual`).
-    const touch = latestByTank.get(tank.code);
+    // Booking ditahan (blockedByActiveOrder) ATAU memang tidak ada entri
+    // manual sama sekali -- lanjut pakai cabang touch biasa di bawah, supaya
+    // Order LAMA (kalau ada) tetap tampil apa adanya di Tank Monitoring.
     const occupied = Boolean(touch);
     map.set(tank.code, {
       code: tank.code,
@@ -2235,14 +2310,14 @@ async function buildTankStatusMap(): Promise<Map<string, TankStatusInfo>> {
           : null,
     });
   }
-  return map;
+  return { tankMap: map, blockedBookings };
 }
 
 dashboardRouter.get(
   "/tank-status",
   asyncRoute(async (req, res) => {
-    const map = await buildTankStatusMap();
-    res.json({ success: true, data: Array.from(map.values()) });
+    const { tankMap } = await buildTankStatusMap();
+    res.json({ success: true, data: Array.from(tankMap.values()) });
   })
 );
 
@@ -2463,7 +2538,7 @@ async function buildProduktivitasData(finishRange: { gte?: Date; lte?: Date }) {
     prisma.millingLog.findMany({ where: finishWhere, select: { iuPlant: true, qtyAct: true } }),
     prisma.colourMatchingLog.findMany({ where: finishWhere, select: { iuPlant: true, orderQty: true } }),
     prisma.packingLog.findMany({ where: finishWhere, select: { iuPlant: true, qtyPcs: true, totalQty: true } }),
-    buildTankStatusMap(),
+    buildTankStatusMap().then((r) => r.tankMap),
   ]);
 
   // Normalisasi kapitalisasi ("IU Plant 1" vs "IU PLANT 1") -- data iuPlant

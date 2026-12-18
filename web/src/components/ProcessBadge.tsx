@@ -45,6 +45,7 @@ const APPROVAL_STAGE_LABELS = new Set(["QU - Approval", "Approval", "Approval - 
  * lengkap, cuma menentukan urutannya. */
 export const PROCESS_FILTER_ORDER = [
   "-",
+  "QU - Booking Tanki",
   "Bongkaran",
   "QU - Bongkaran",
   "Produksi - PQE",

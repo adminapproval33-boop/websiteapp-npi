@@ -397,6 +397,21 @@ export default function PremixAftermixPage({
   // "+Input Manual Schedule" di dekat `manualScheduleForm`.
   const [manualScheduleOpen, setManualScheduleOpen] = useState(false);
 
+  /** Order yg BARU di-drag dari "List Antrian" ke kolom hari Kalender (2026-12-18,
+   * instruksi eksplisit user) -- WAJIB langsung dibooking tanki, sama pola dgn
+   * "Jadwal Pengerjaan" Maintenance: begitu drag berhasil, popup "Booking
+   * Tanki" otomatis kebuka (lihat handleDragEnd di bawah) dgn `id` baris
+   * PwoSchedule yg BARU dibuat drag ini tersimpan di sini. Kalau popup
+   * ditutup TANPA berhasil Simpan Booking (Code Tanki terisi), baris itu
+   * DIHAPUS lagi (reuse deleteScheduleMutation, SAMA endpoint dgn tombol ✕
+   * kartu) supaya Order-nya balik ke "List Antrian" -- bukan nyangkut jadi
+   * kartu "zombie" tanpa tanki spt root cause laporan nyata 12 Order di
+   * Premix+Aftermix (2026-12-18, lihat cleanupReleasedBookings di server
+   * lib/tankBooking.ts). null = bukan hasil drag baru (popup dibuka manual
+   * lewat tombol "+Booking Tanki" spt biasa, TIDAK ada apa pun yg perlu
+   * di-revert kalau ditutup). */
+  const [pendingTankGateSchedule, setPendingTankGateSchedule] = useState<{ id: string; order: string } | null>(null);
+
   // Semua booking AKTIF section ini (2026-11-10, instruksi eksplisit user) --
   // `order` dikosongkan di GET /booking supaya server mengembalikan booking
   // SEMUA Order (bukan cuma 1), dipakai bangun peta Order -> Code Tanki utk
@@ -629,6 +644,9 @@ export default function PremixAftermixPage({
         note: "",
       });
       setManualScheduleOrderNotFound(false);
+      // Simpan BERHASIL -- Code Tanki sudah terisi, tidak ada apa pun yg perlu
+      // di-revert kalau gate ini dari drag Queue (lihat pendingTankGateSchedule).
+      setPendingTankGateSchedule(null);
       queryClient.invalidateQueries({ queryKey: ["pwo-schedule", section] });
       queryClient.invalidateQueries({ queryKey: ["tank-status"] });
       // Bugfix (2026-11-17, laporan nyata user) -- SEBELUMNYA query ini tidak
@@ -651,6 +669,24 @@ export default function PremixAftermixPage({
       setManualScheduleError(err instanceof ApiError ? err.message : "Gagal menyimpan jadwal manual.");
     },
   });
+
+  /** Tutup popup "Booking Tanki" (tombol "Tutup" / klik luar modal) -- kalau
+   * popup ini kebuka krn gate drag-dari-Queue WAJIB (`pendingTankGateSchedule`
+   * masih terisi, artinya belum berhasil Simpan Booking) HAPUS LAGI baris
+   * PwoSchedule yg baru dibuat drag itu (reuse deleteScheduleMutation, SAMA
+   * endpoint dgn tombol ✕ kartu -- ikut hapus booking jg kalau somehow sudah
+   * sempat ada), supaya Order-nya balik ke "List Antrian", BUKAN nyangkut
+   * jadi kartu tanpa tanki (2026-12-18, instruksi eksplisit user). Popup yg
+   * dibuka manual lewat tombol "+Booking Tanki" (pendingTankGateSchedule
+   * null) TIDAK menghapus apa pun -- perilaku lama, cuma menutup popup. */
+  function closeManualScheduleModal() {
+    if (pendingTankGateSchedule) {
+      deleteScheduleMutation.mutate(pendingTankGateSchedule.id);
+      setPendingTankGateSchedule(null);
+    }
+    setManualScheduleOpen(false);
+    setManualScheduleError("");
+  }
 
   function handleManualScheduleSave() {
     // Defense-in-depth (2026-11-16) -- tombol pemicunya sudah disembunyikan/
@@ -715,6 +751,15 @@ export default function PremixAftermixPage({
   // tinggal cek `selectedIds.has(String(active.id))` tanpa perlu mapping id
   // terpisah. Lintas strip Queue MAUPUN kartu kalender -- boleh campur.
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  /** Pesan begitu drag multi-select (Ctrl+Klik beberapa kartu bareng) kena
+   * tolak sebagian/seluruhnya krn Order BARU dari List Antrian WAJIB
+   * dibooking tanki satu per satu (2026-12-18, instruksi eksplisit user:
+   * tutup celah drag-bareng yg sebelumnya bisa bikin kartu Kalender tanpa
+   * tanki -- lihat runMultiMove). Ditaruh sbg state sendiri (BUKAN reuse
+   * `scheduleError`, yg cuma dirender di dalam Modal "Jadwalkan" terpisah &
+   * tidak kelihatan sama sekali saat drag-drop) supaya pesannya PASTI
+   * kelihatan tepat di atas strip "List Antrian"/Kalender, bukan ikut tenggelam. */
+  const [multiMoveNotice, setMultiMoveNotice] = useState("");
 
   function toggleSelect(dragId: string, e: ReactMouseEvent) {
     if (!e.ctrlKey) return; // klik biasa (tanpa Ctrl) tidak melakukan apa-apa di kartu/chip ini
@@ -758,6 +803,7 @@ export default function PremixAftermixPage({
   function handleDragStart(evt: DragStartEvent) {
     const data = evt.active.data.current as { type: "queue"; row: DraggableQueueInfo } | { type: "scheduled"; event: ScheduleEvent } | undefined;
     if (!data) return;
+    setMultiMoveNotice("");
     const draggedId = String(evt.active.id);
     if (selectedIds.has(draggedId) && selectedIds.size > 1) {
       // Kartu/chip yg di-drag adalah bagian dari seleksi Ctrl+Klik yg py
@@ -818,33 +864,44 @@ export default function PremixAftermixPage({
     }
     if (items.length === 0) return;
 
+    // Order BARU dari "List Antrian" (kind "queue") WAJIB dibooking tanki
+    // satu per satu lewat openTankGateForDraggedOrder (2026-12-18, instruksi
+    // eksplisit user -- REVISI KEDUA: sempat dicoba jadi popup gate
+    // berantai/sequential utk tiap Order baru dalam 1 seleksi, TAPI user
+    // melaporkan Order ke-2 dst GAGAL tersimpan walau popup-nya tampak normal
+    // -- lihat laporan nyata "tidak masuk ke schedule kalender" 2026-12-18.
+    // User akhirnya minta kembali ke versi SEDERHANA ini: Order baru dalam
+    // seleksi multi DITOLAK scr halus (bukan diam2 diloloskan tanpa tanki),
+    // user diarahkan drag satu-satu spt semula. Kartu yg SUDAH terjadwal
+    // sebelumnya (kind "scheduled", sekadar pindah hari/reorder, TIDAK
+    // membuat baris baru tanpa tanki) di seleksi yg sama TETAP diproses normal.
+    const queueItems = items.filter((i): i is Item & { kind: "queue" } => i.kind === "queue");
+    const scheduledItems = items.filter((i): i is Item & { kind: "scheduled" } => i.kind === "scheduled");
+    if (queueItems.length > 0) {
+      setMultiMoveNotice(
+        `Order baru ${queueItems.map((i) => i.row.order).join(", ")} tidak ikut dipindah -- Order baru dari List Antrian wajib dibooking tanki satu per satu (tarik/drag satu kartu saja per kali, bukan dipilih bareng-bareng).`
+      );
+      setSelectedIds(new Set());
+      if (scheduledItems.length === 0) return;
+    } else {
+      setMultiMoveNotice("");
+    }
+
     try {
       const finalIds: string[] = [];
-      for (const item of items) {
-        if (item.kind === "queue") {
-          const res = await api.post<{ success: boolean; data: ScheduleEvent }>("/premix-aftermix/pwo-schedule", {
-            order: item.row.order,
+      for (const item of scheduledItems) {
+        const sourceDateKey = dateKeyFromIso(item.event.scheduledDate);
+        if (sourceDateKey !== targetDateKey) {
+          await api.post("/premix-aftermix/pwo-schedule", {
+            order: item.event.order,
             section,
-            materialNumber: item.row.materialNumber ?? "",
-            materialDescription: item.row.materialDescription ?? "",
-            batch: item.row.batch ?? "",
+            materialNumber: item.event.materialNumber ?? "",
+            materialDescription: item.event.materialDescription ?? "",
+            batch: item.event.batch ?? "",
             scheduledDate: targetDateKey,
           });
-          finalIds.push(res.data.id);
-        } else {
-          const sourceDateKey = dateKeyFromIso(item.event.scheduledDate);
-          if (sourceDateKey !== targetDateKey) {
-            await api.post("/premix-aftermix/pwo-schedule", {
-              order: item.event.order,
-              section,
-              materialNumber: item.event.materialNumber ?? "",
-              materialDescription: item.event.materialDescription ?? "",
-              batch: item.event.batch ?? "",
-              scheduledDate: targetDateKey,
-            });
-          }
-          finalIds.push(item.event.id);
         }
+        finalIds.push(item.event.id);
       }
       const orderedIds = computeInsertOrderMulti(allEvents, targetDateKey, finalIds, insertBeforeId);
       await api.put("/premix-aftermix/pwo-schedule/reorder", { section, scheduledDate: targetDateKey, orderedIds });
@@ -854,6 +911,48 @@ export default function PremixAftermixPage({
       setScheduleError(err instanceof ApiError ? err.message : "Gagal memindahkan beberapa Order sekaligus.");
     } finally {
       queryClient.invalidateQueries({ queryKey: ["pwo-schedule", section] });
+    }
+  }
+
+  /** Buka popup "Booking Tanki" WAJIB begitu Order baru selesai di-drag dari
+   * "List Antrian" ke kolom hari (2026-12-18, instruksi eksplisit user) --
+   * lihat komentar `pendingTankGateSchedule` di atas. Prefill Material
+   * Number/Description/Batch dari chip Queue yg di-drag (sudah pasti akurat,
+   * sumbernya sama persis dgn yg barusan dikirim ke POST /pwo-schedule),
+   * Order Qty/Plant diisi via lookup Referensi Order/PO tambahan (field itu
+   * tidak ada di chip Queue) -- gagal/tidak ketemu dibiarkan kosong, sama
+   * perilakunya dgn `onNotFound` OrderLookup biasa (user tetap bisa isi
+   * manual). Rencana Mulai diisi tanggal kolom hari yg DI-DROP itu sendiri
+   * (bukan "sekarang") -- itulah tanggal yg baru saja dipilih user lewat drag. */
+  async function openTankGateForDraggedOrder(scheduleId: string, row: DraggableQueueInfo, targetDateKey: string) {
+    setPendingTankGateSchedule({ id: scheduleId, order: row.order });
+    setManualScheduleError("");
+    setManualScheduleConflict(null);
+    setManualScheduleOrderNotFound(false);
+    setManualScheduleForm({
+      order: row.order,
+      materialNumber: row.materialNumber ?? "",
+      materialDescription: row.materialDescription ?? "",
+      batch: row.batch ?? "",
+      orderQty: "",
+      plant: "",
+      scheduledDate: toDateTimeLocalValue(new Date(targetDateKey)),
+      codeTanki: "",
+      note: "",
+    });
+    setManualScheduleOpen(true);
+    try {
+      const res = await api.get<{ success: boolean; data: OrderRefData }>(`/master-data/orders/${encodeURIComponent(row.order)}`);
+      setManualScheduleForm((f) => ({
+        ...f,
+        materialNumber: res.data.materialNumber ?? f.materialNumber,
+        materialDescription: res.data.materialDescription ?? f.materialDescription,
+        batch: res.data.batch ?? f.batch,
+        orderQty: res.data.orderQty ?? "",
+        plant: res.data.plant ?? "",
+      }));
+    } catch {
+      setManualScheduleOrderNotFound(true);
     }
   }
 
@@ -911,9 +1010,13 @@ export default function PremixAftermixPage({
         },
         {
           onSuccess: (res) => {
-            if (!insertBeforeId) return;
-            const orderedIds = computeInsertOrderMulti(allEvents, targetDateKey, [res.data.id], insertBeforeId);
-            reorderMutation.mutate({ scheduledDate: targetDateKey, orderedIds });
+            if (insertBeforeId) {
+              const orderedIds = computeInsertOrderMulti(allEvents, targetDateKey, [res.data.id], insertBeforeId);
+              reorderMutation.mutate({ scheduledDate: targetDateKey, orderedIds });
+            }
+            // Order baru dari Queue WAJIB langsung dibooking tanki (2026-12-18,
+            // instruksi eksplisit user) -- lihat openTankGateForDraggedOrder.
+            void openTankGateForDraggedOrder(res.data.id, data.row, targetDateKey);
           },
         }
       );
@@ -1592,6 +1695,11 @@ export default function PremixAftermixPage({
                     </button>
                   </div>
                 )}
+                {multiMoveNotice && (
+                  <div style={{ margin: "0 0 8px", padding: "8px 10px", borderRadius: 6, background: "#fef3c7", color: "#92400e", fontSize: "0.78rem" }}>
+                    ⚠ {multiMoveNotice}
+                  </div>
+                )}
                 <div style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--navy-dark)", marginBottom: 6 }}>
                   📋 List Antrian ({filteredQueue.filter((r) => !scheduledOrders.has(r.order) && matchesQueueTankFilter(r.order)).length})
                 </div>
@@ -1768,6 +1876,11 @@ export default function PremixAftermixPage({
                     </button>
                   </div>
                 )}
+                {multiMoveNotice && (
+                  <div style={{ margin: "0 0 8px", padding: "8px 10px", borderRadius: 6, background: "#fef3c7", color: "#92400e", fontSize: "0.78rem" }}>
+                    ⚠ {multiMoveNotice}
+                  </div>
+                )}
                 <div style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--navy-dark)", marginBottom: 6 }}>
                   📋 List Antrian ({filteredPremixQueue.filter((r) => !scheduledOrders.has(r.order) && matchesQueueTankFilter(r.order)).length})
                 </div>
@@ -1906,11 +2019,15 @@ export default function PremixAftermixPage({
 
       {manualScheduleOpen && (
         <Modal
-          title={section === "PREMIX" ? `Booking Tanki - ${title}` : `Booking Tanki — ${title}`}
-          onClose={() => {
-            setManualScheduleOpen(false);
-            setManualScheduleError("");
-          }}
+          title={
+            pendingTankGateSchedule
+              ? `Booking Tanki Wajib Diisi — ${title}`
+              : section === "PREMIX"
+              ? `Booking Tanki - ${title}`
+              : `Booking Tanki — ${title}`
+          }
+          onClose={closeManualScheduleModal}
+          closeOnBackdropClick={!pendingTankGateSchedule}
           width={720}
         >
           {/* Format Excel-grid disamakan PERSIS dgn BookingEditModal.tsx (popup

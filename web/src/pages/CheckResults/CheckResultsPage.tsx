@@ -489,15 +489,29 @@ export default function CheckResultsPage({
     }
   }
 
-  /** Ambil ULANG Information dari Product Spek terkait Material Number ini,
-   * TANPA menimpa `params` -- dipakai saat Edit record yang SUDAH ADA (beda
-   * dari `loadSpecForMaterial` yg juga menimpa Spec Parameters, cocok utk
-   * Order BARU). Information SENGAJA tidak disimpan di CheckResult sendiri,
-   * selalu di-refresh live dari Product Spek supaya kalau Product Spek-nya
-   * diedit belakangan (mis. ditambah info penanganan khusus), Check Results
-   * yang sudah tersimpan pun ikut menampilkan versi terbaru begitu dibuka
-   * lagi -- bukan cuma cuplikan lama saat Save (2026-08-08, instruksi
-   * eksplisit user: info Product Spek harus tersampaikan ke Check Results). */
+  /** Ambil ULANG Information dari Product Spek terkait Material Number ini --
+   * dipakai saat Edit record yang SUDAH ADA (beda dari `loadSpecForMaterial`
+   * yg MENIMPA SEMUA Spec Parameters, cocok utk Order BARU). Information
+   * SENGAJA tidak disimpan di CheckResult sendiri, selalu di-refresh live
+   * dari Product Spek supaya kalau Product Spek-nya diedit belakangan (mis.
+   * ditambah info penanganan khusus), Check Results yang sudah tersimpan pun
+   * ikut menampilkan versi terbaru begitu dibuka lagi -- bukan cuma cuplikan
+   * lama saat Save (2026-08-08, instruksi eksplisit user: info Product Spek
+   * harus tersampaikan ke Check Results).
+   *
+   * Standard/Spec tiap baris Item Check IKUT disinkronkan ke Product Spek
+   * TERBARU di sini (2026-12-19, instruksi eksplisit user -- laporan nyata:
+   * Product Spek SUPPLIED VISCOSITY direvisi dari "180 - 200" ke "260 - 280",
+   * tapi Check Results Order yg masih kosong (belum pernah dites sama
+   * sekali) tetap menampilkan Spec LAMA begitu dibuka lagi utk Edit --
+   * standard/spec SEBELUMNYA cuma disalin 1x ke CheckResultParameter saat
+   * baris itu pertama kali dibuat/disimpan, TIDAK ikut ter-refresh spt
+   * `information` di atas). HANYA baris yg Result-nya MASIH KOSONG (belum
+   * pernah benar2 dites, dicocokkan via `no`) yg disinkronkan ke Spec
+   * TERBARU -- baris yg SUDAH py hasil tes (Result terisi, Verdict sudah
+   * dihitung dari Spec SAAT itu) SENGAJA TIDAK disentuh, supaya histori hasil
+   * tes yg sudah ada tidak "berubah sendiri" cuma krn Product Spek-nya
+   * direvisi belakangan. */
   async function refreshSpecInformation(materialNumber: string | null | undefined) {
     const matNo = (materialNumber ?? "").trim();
     if (!matNo) {
@@ -509,6 +523,15 @@ export default function CheckResultsPage({
       const res = await api.get<{ success: boolean; data: LinkedSpec }>(`/product-specs/by-material/${encodeURIComponent(matNo)}`);
       setLinkedSpecId(res.data.specId);
       setSpecInformation(res.data.information ?? null);
+      const latestByNo = new Map(res.data.parameters.map((p) => [p.no, p]));
+      setParams((rows) =>
+        rows.map((r) => {
+          if (r.result.trim()) return r; // sudah py hasil tes -- JANGAN disentuh, lihat komentar di atas.
+          const latest = latestByNo.get(r.no);
+          if (!latest) return r;
+          return { ...r, parameter: latest.itemCheck, standard: [latest.standardSpec, latest.unit].filter(Boolean).join(" ") };
+        })
+      );
     } catch {
       setLinkedSpecId(null);
       setSpecInformation(null);
